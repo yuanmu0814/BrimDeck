@@ -42,6 +42,8 @@ internal sealed class MediaSessions : IDisposable
         // The artwork on screen before a song change stays there while the new song's cover downloads.
         public BitmapSource? Previous;
         public string CoverKey = "";
+        // The song part of CoverKey, so another address for the same song is not downloaded again.
+        public string CoverSong = "";
         public byte[]? CoverBytes;
         public CancellationTokenSource? CoverCancellation;
     }
@@ -369,9 +371,12 @@ internal sealed class MediaSessions : IDisposable
                     {
                         track = FromDesktop(native) with { Id = route.Id, Source = SourceName(route.ProcessName) };
                         var log = track;
-                        // NetEase's SMTC session, when switched on, reports a skip before its log does; it leads and the log fills in.
+                        // NetEase's SMTC session reports the same song independently of the log. It is used only when the log
+                        // is on its song, has none, or has stopped reporting: a session that lags behind the log (or runs ahead
+                        // of it) would otherwise put a neighbouring song's title, artwork and lyrics on screen.
                         var leading = route.Supplement && route.System?.Track is { } smtc && !string.IsNullOrWhiteSpace(smtc.Title) ? smtc : null;
-                        if (leading is not null) track = MediaRouting.PreferSystem(log, leading);
+                        bool sessionLeads = MediaRouting.PreferSession(log, leading);
+                        if (sessionLeads) track = MediaRouting.PreferSystem(log, leading);
                         else
                         {
                             // If the log format is unavailable, the system source owns metadata.
@@ -381,20 +386,24 @@ internal sealed class MediaSessions : IDisposable
                         }
                         if (!_covers.TryGetValue(route.Id, out var cache)) _covers[route.Id] = cache = new();
                         // Not SongKey: it includes the duration, which QQ's pipe reports about a second after the song.
-                        string key = (native.SongId ?? $"{track.Title}\n{track.Artist}\n{track.Album}") + "|" + native.CoverUrl;
+                        string coverSong = native.SongId ?? $"{track.Title}\n{track.Artist}\n{track.Album}";
+                        string key = coverSong + "|" + native.CoverUrl;
                         bool bytesChanged = native.Cover is { } bytes && (cache.CoverBytes is null || !bytes.AsSpan().SequenceEqual(cache.CoverBytes));
-                        if (cache.CoverKey != key || bytesChanged)
+                        if (bytesChanged || cache.CoverKey != key && (cache.Cover is null || cache.CoverSong != coverSong))
                         {
-                            cache.CoverCancellation?.Cancel(); cache.CoverKey = key; cache.CoverBytes = native.Cover;
-                            var shown = cache.Cover ?? cache.Previous;
+                            // A NetEase download may finish after the next song has started. Keep the
+                            // previous image only for another rendition of the same track.
+                            var shown = native.IsNeteaseLog && cache.CoverSong != coverSong ? null : cache.Cover ?? cache.Previous;
+                            cache.CoverCancellation?.Cancel(); cache.CoverKey = key; cache.CoverSong = coverSong; cache.CoverBytes = native.Cover;
                             cache.Cover = DecodeCover(native.Cover ?? RecentCover(native.CoverUrl));
                             cache.Previous = null;
                             if (cache.Cover is null && native.CoverUrl is not null) { cache.Previous = shown; _ = ReadCoverAsync(cache, key, native.CoverUrl); }
                         }
                         // The log's cover is the full-size album picture, so it is used once the log has reached the session's song.
                         // Until then the session's thumbnail stands in; neither borrows another player's artwork.
-                        if (leading is not null)
-                            artwork = MediaRouting.LogMatchesSession(log, leading) && cache.Cover is { } logCover ? logCover : route.System!.Cover ?? cache.Cover ?? cache.Previous;
+                        if (sessionLeads && leading is not null)
+                            artwork = MediaRouting.LogMatchesSession(log, leading)
+                                ? cache.Cover ?? route.System!.Cover ?? cache.Previous : route.System!.Cover;
                         else artwork = native.IsNeteaseLog && native.Title.Length == 0 ? route.System?.Cover : cache.Cover ?? cache.Previous;
                     }
                     else
@@ -532,6 +541,43 @@ internal sealed class MediaSessions : IDisposable
             if (!_disposed && cache.CoverKey == key && cache.Previous is not null) { cache.Previous = null; Schedule(); }
         }
     }
+    // One look for the picture, at the one size asked for. Only a copy that decodes is remembered, under the address it
+    // was requested with.
+    private async Task<bool> ReadCoverSizeAsync(CoverCache cache, string key, Uri uri, TimeSpan timeout, CancellationToken token)
+    {
+        try
+        {
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
+            attempt.CancelAfter(timeout);
+            var local = attempt.Token;
+            using var response = await _coverHttp.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, local);
+            response.EnsureSuccessStatusCode();
+            if (response.Content.Headers.ContentLength > 8_388_608) return false;
+            await using var stream = await response.Content.ReadAsStreamAsync(local);
+            using var buffer = new MemoryStream();
+            var bytes = new byte[16_384];
+            int length;
+            while ((length = await stream.ReadAsync(bytes, local)) > 0)
+            {
+                if (buffer.Length + length > 8_388_608) return false;
+                buffer.Write(bytes, 0, length);
+            }
+            if (buffer.Length == 0) return false;
+            var downloaded = buffer.ToArray();
+            var decoded = await Task.Run(() => DecodeCover(downloaded));
+            if (_disposed || cache.CoverKey != key || token.IsCancellationRequested || decoded is null) return false;
+            RememberCover(uri.AbsoluteUri, downloaded);
+            cache.Cover = decoded; cache.Previous = null; Schedule();
+            return true;
+        }
+        catch { return false; }
+    }
+    // NetEase's image CDN accepts its own resize parameter; the log and song/detail give the original address without one.
+    private static bool Resizable(Uri uri) =>
+        uri.Query.Length == 0 && uri.Host.EndsWith(".music.126.net", StringComparison.OrdinalIgnoreCase);
+    private static Uri ResizedCover(Uri uri) => new(uri.AbsoluteUri + $"?param={CoverPixels}y{CoverPixels}");
+    private static string? ResizedCoverUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && Resizable(uri) ? ResizedCover(uri).AbsoluteUri : null;
     private byte[]? RecentCover(string? url)
     {
         if (url is null) return null;
@@ -650,7 +696,11 @@ internal sealed class MediaSessions : IDisposable
         CanShuffle = snapshot.CanShuffle, CanRepeat = snapshot.CanRepeat, Shuffle = snapshot.Shuffle == true, Repeat = snapshot.Repeat ?? MediaRepeat.None,
         CanLike = snapshot.CanLike, Liked = snapshot.CanLike && snapshot.Liked
     };
-    private const int CoverPixels = 512;
+    // The largest cover the music page draws is about 360 DIP (MusicLayout covers the upper part), so at 2x scaling the
+    // panel needs some 720 pixels; 320 is what the CDN returns in well under a second while staying sharp at the common
+    // scales. Asking for the panel's exact size would only trade a sharper picture for a later one.
+    private const int CoverPixels = 320;
+    private static readonly TimeSpan CoverAttempt = TimeSpan.FromSeconds(6);
     internal static BitmapSource? DecodeCover(byte[]? bytes)
     {
         if (bytes is null) return null;

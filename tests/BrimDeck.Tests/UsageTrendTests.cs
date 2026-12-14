@@ -32,6 +32,13 @@ internal static class UsageTrendTests
             trend[0].Cost is { Amount: 1.25m, Reported: 1, Unpriced: 1 } &&
             trend[2].Cost is { Amount: 0m, HasValue: true, Unpriced: 0 });
 
+        var hours = UsageTrend.Points(entries, range, true, Summarize, end.AddHours(12));
+        check("Hourly trend keeps empty hours, omits future hours and distinguishes missing prices",
+            hours.Count == 61 && hours[0].Cost == 1.25m && hours[23] is { Unpriced: 1, Known: false } && hours[^1].Start == end.AddHours(12));
+        var other = UsageTrend.Points([Entry(start, 23, 75, 0m)], range, true, Summarize, end.AddHours(12));
+        var stacked = UsageTrend.Sum([hours, other]);
+        check("Application trends stack the same hour and keep reported zero and unpriced amounts distinct",
+            stacked[23] is { Tokens: 125, Known: true, Unpriced: 1, Cost: 0m } && UsageTrend.Peak(stacked) == (125, 1.25m, 1));
         var longRange = new UsageDateRange(DateTime.MinValue, end);
         int summarized = 0;
         var sparse = UsageTrend.Days([entries[2]], longRange, records => { summarized++; return Summarize(records); });

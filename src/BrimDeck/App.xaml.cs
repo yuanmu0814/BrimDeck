@@ -84,9 +84,25 @@ public partial class App : Application
             Shutdown(); return;
         }
         SetCurrentProcessExplicitAppUserModelID("BrimDeck.Desktop");
+        try
+        {
+            if (LocalDataFolder.Current.Initialize() is { } warning)
+                MessageBox.Show(warning, "BrimDeck", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Text.Json.JsonException or InvalidDataException)
+        {
+            MessageBox.Show(Loc.T("无法打开 BrimDeck 数据目录。请检查目录并重新启动。", "Check the BrimDeck data folder and restart.") + Environment.NewLine + ex.Message,
+                "BrimDeck", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown();
+            return;
+        }
         RecordCrashes();
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck");
+        var folder = BrimDeck.Core.LocalDataFolder.Current.Root;
         Store = new SettingsStore(folder); Settings = Store.Load();
+        Profiles.Normalize(Settings);
+        ReturnFromRule();
+        if (Settings.NvidiaDisplayCompatibility) Native.Direct3D9Block.Install();
+        RowFrames.Use(MemoryPlan);
         UsbTemperatureAccess.Enabled = Settings.UsbTemperatureServiceEnabled;
         // Before anything is read: a reading left unanswered when the last run ended stops now (SensorGuard).
         SensorGuard.Start(folder);
@@ -117,6 +133,8 @@ public partial class App : Application
         ApplyActivitySettings();
         Microsoft.Win32.SystemEvents.PowerModeChanged += ActivityPowerChanged;
         InitializeHotkeys();
+        _dataKey = DataKey();
+        ApplyProfileRules();
         StartBackgroundUpdates();
         // Only for a user who has the monitor page with its power line: the rest never open it.
         if (Settings.MonitorPage && Settings.MonitorPower) PowerWarm.Start(Dispatcher);
@@ -142,7 +160,7 @@ public partial class App : Application
     // errors on the UI thread are logged and the app keeps running, and unobserved task errors are only logged.
     private void RecordCrashes()
     {
-        var log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck", "crash.log");
+        var log = Path.Combine(BrimDeck.Core.LocalDataFolder.Current.Root, "crash.log");
         void Write(object error)
         {
             try
@@ -165,6 +183,7 @@ public partial class App : Application
         Resources["PinSourceName"] = Loc.T("固定显示", "Pin");
         Resources["UnpinSourceName"] = Loc.T("取消固定", "Unpin");
     }
+    internal void OpenSettingsPage(int page) { OpenSettings(); _settingsWindow?.ShowPage(page); }
     public void OpenSettings() => ShowSettings(false);
     internal void OpenActivitySettings()
     {
@@ -181,7 +200,8 @@ public partial class App : Application
     // Adds or removes the tray icon to match the settings.
     private void ApplyTray()
     {
-        if (Settings.ShowTrayIcon && _tray is null) _tray = new TrayIcon(Deck, OpenSettings, ExitApplication, ToggleHidden, () => UserHidden, ToggleClickThrough, () => Settings.ClickThrough);
+        if (Settings.ShowTrayIcon && _tray is null) _tray = new TrayIcon(Deck, OpenSettings, ExitApplication, ToggleHidden, () => UserHidden, ToggleClickThrough, () => Settings.ClickThrough,
+            () => Settings.Profiles.Count < 2 ? [] : Settings.Profiles.Select(profile => (Profiles.Name(profile), profile.Id == Settings.CurrentProfile, (Action)(() => ChooseProfile(profile.Id)))).ToList(), ReclaimMemory);
         else if (!Settings.ShowTrayIcon && _tray is not null) { _tray.Dispose(); _tray = null; }
     }
     // The panel ends a collapsed preview when the pointer reaches it. The settings window clears its own preview state; the
@@ -189,7 +209,7 @@ public partial class App : Application
     internal void EndPreviewFromDeck()
     {
         _settingsWindow?.EndPreview();
-        Deck.ResumeAfterPreview();
+        foreach (var deck in Decks.ToList()) deck.ResumeAfterPreview();
     }
     // The panel's update dot opens the About page with the update dialog.
     internal void OpenUpdateSettings() => ShowSettings(true);
@@ -221,12 +241,14 @@ public partial class App : Application
                 { _settingsWindow?.SaveStatus(Loc.T("密钥文件无法更新，请检查本机设置目录后重试。", "The key file could not be updated. Check the local settings folder and try again."), true); return; }
             }
         }
-        bool dataChanged = settings.IncludeWsl != Settings.IncludeWsl || !settings.RequiredProviders.SetEquals(Settings.RequiredProviders) ||
-            !settings.EnabledApps.Select(e => e.ConfigurationKey).ToHashSet().SetEquals(Settings.EnabledApps.Select(e => e.ConfigurationKey));
         bool syncEnabled = settings.UsageAutoSync && !Settings.UsageAutoSync;
         // A new collapsed style morphs every panel's surface into its form (MainWindow.MorphShape).
-        bool styleChanged = settings.Style != Settings.Style;
+        var styles = Decks.ToDictionary(deck => deck, deck => deck.PanelSettings.Style);
+        bool profileChanged = Settings.CurrentProfile != settings.CurrentProfile;
+        _profileSettings.Clear();
         settings.Normalize(); Settings = settings;
+        RefreshHoldingRule();
+        RowFrames.Use(MemoryPlan);
         UsbTemperatureAccess.Enabled = settings.UsbTemperatureServiceEnabled;
         ApplyHotkeys();
         ApplyTray();
@@ -238,10 +260,14 @@ public partial class App : Application
         PanelTheme.Use(settings);
         ScheduleDaylight();
         AssignDisplays();
-        foreach (var deck in Decks.ToList()) { if (styleChanged) deck.MorphShape(); else deck.ApplySettings(); }
+        ApplyToDecks(styles);
+        bool dataChanged = _dataKey != DataKey();
+        _dataKey = DataKey();
         ApplyActivitySettings();
         QueueSave();
         CollapsedChanged();
+        ApplyProfileRules();
+        if (profileChanged) _settingsWindow?.ProfilesChanged();
         if (dataChanged || syncEnabled || languageChanged) _ = Deck.RefreshAutomaticallyAsync(queueIfBusy: true);
     }
     // The settings window's size group follows changes made on the panel (a drag, or content that changed the auto width).
@@ -252,8 +278,9 @@ public partial class App : Application
         Dispatcher.BeginInvoke(() =>
         {
             if (Exiting) return;
-            // High contrast turned on or off, or its scheme changed, shows the system's colors on the panel (PanelTheme.HighContrast).
-            if (PanelThemes.NormalizeId(Settings.PanelTheme) == PanelThemes.SystemId || SystemParameters.HighContrast || PanelTheme.HighContrast)
+            // High contrast turned on or off, or its scheme changed, shows the system's colors on the panel (PanelLook.HighContrast).
+            if (ShownSettings.Append(Settings).Any(settings => PanelThemes.NormalizeId(settings.PanelTheme) == PanelThemes.SystemId)
+                || SystemParameters.HighContrast || Decks.Any(deck => deck.Look.HighContrast))
                 ApplyPanelTheme(systemChanged: true);
             // The theme page's "System" card shows the Windows mode whichever theme is chosen.
             else _settingsWindow?.PanelThemeChanged(onlyThemePage: true);
@@ -266,12 +293,14 @@ public partial class App : Application
         var previous = PanelTheme.Current;
         bool wasHigh = PanelTheme.HighContrast;
         bool changed = PanelTheme.Use(Settings, reload, systemChanged);
+        // A panel that shows another profile has a look of its own, which changes on its own.
+        var own = Decks.Where(deck => deck.UseLook(reload, systemChanged)).ToList();
         ScheduleDaylight();
-        if (!changed) return;
+        if (!changed && own.Count == 0) return;
         // Into or out of high contrast the theme itself has not changed, so the clock's gradient stays as the user left it.
-        if (systemChanged && !wasHigh && !PanelTheme.HighContrast && PanelThemes.CarryGradient(previous, PanelTheme.Current, Settings)) QueueSave();
-        foreach (var deck in Decks.ToList()) deck.ApplySettings();
-        if (!reload) _settingsWindow?.PanelThemeChanged();
+        if (changed && systemChanged && !wasHigh && !PanelTheme.HighContrast && PanelThemes.CarryGradient(previous, PanelTheme.Current, Settings)) QueueSave();
+        foreach (var deck in Decks.ToList()) if (changed || own.Contains(deck)) deck.ApplySettings();
+        if (changed && !reload) _settingsWindow?.PanelThemeChanged();
     }
     // A theme with a night look changes look at its hours (PanelThemes.IsNight): the timer is set for the next change, and at
     // most ten minutes ahead, so a clock changed by hand or a machine that slept past the hour catches up soon after. The switch
@@ -279,7 +308,9 @@ public partial class App : Application
     private DispatcherTimer? _daylight;
     internal void ScheduleDaylight()
     {
-        if (PanelTheme.NextDaylightChange(Settings) is not { } next) { _daylight?.Stop(); return; }
+        // The next change of any look on screen: the main one's, or a panel's own (MainWindow.Look).
+        var changes = Decks.Where(deck => deck is not null && deck.Profile is not null).Select(deck => deck.Look.NextDaylightChange(deck.PanelSettings)).Append(PanelTheme.NextDaylightChange(Settings));
+        if (changes.Where(change => change is not null).Min() is not { } next) { _daylight?.Stop(); return; }
         if (_daylight is null)
         {
             _daylight = new DispatcherTimer(DispatcherPriority.Background);
@@ -299,17 +330,24 @@ public partial class App : Application
         {
             _arrangePending = false;
             if (Exiting) return;
+            var styles = Decks.ToDictionary(deck => deck, deck => deck.PanelSettings.Style);
             Displays = Native.Displays.Current(); AssignDisplays();
-            foreach (var deck in Decks.ToList()) deck.ApplySettings();
+            ApplyToDecks(styles);
+            StartMedia(); UpdateMonitorExtras(); ApplyActivitySettings();
+            if (_dataKey != DataKey()) { _dataKey = DataKey(); _ = Deck.RefreshAutomaticallyAsync(queueIfBusy: true); }
             _settingsWindow?.DisplaysChanged();
         });
     }
     // Gives the main panel its monitor and opens or closes the panels of the other monitors. A panel that keeps its
     // monitor is kept, with its state.
+    // Each panel shows the profile chosen for its monitor, or one a holding rule gives it (DisplayLayout.Plan.Profiles).
     internal void AssignDisplays()
     {
-        var plan = DisplayLayout.Arrange(Settings.Display, Settings.DisplayMonitors.Select(d => d.Id).ToList(), Displays.Select(d => (d.Id, d.Primary)).ToList());
+        var plan = DisplayLayout.Arrange(Settings.Display, Settings.DisplayMonitors, HoldingRule, Displays.Select(d => (d.Id, d.Primary)).ToList());
+        Guid? Shown(string monitor) => plan.ProfileOf(monitor) is { } id && id != Settings.CurrentProfile && Profiles.Find(Settings, id) is not null ? id : null;
         Deck.Display = Displays.FirstOrDefault(d => d.Id == plan.Main);
+        Deck.Profile = Shown(plan.Main); Deck.UseLook();
+        if (plan.Hidden != RuleHidesAll) { RuleHidesAll = plan.Hidden; if (Deck.IsLoaded) Deck.UserHiddenChanged(); }
         foreach (var id in _otherDecks.Keys.Except(plan.Others).ToList())
         { var deck = _otherDecks[id]; _otherDecks.Remove(id); deck.Retire(); }
         // Panels are opened only once the main panel runs, so that they can take its data.
@@ -317,14 +355,15 @@ public partial class App : Application
         foreach (var id in plan.Others)
         {
             var display = Displays.First(d => d.Id == id);
-            if (_otherDecks.TryGetValue(id, out var deck)) { deck.Display = display; continue; }
-            deck = new MainWindow(this, Deck) { Display = display };
+            if (_otherDecks.TryGetValue(id, out var deck)) { deck.Display = display; deck.Profile = Shown(id); deck.UseLook(); continue; }
+            deck = new MainWindow(this, Deck) { Display = display, Profile = Shown(id) };
+            deck.UseLook();
             _otherDecks[id] = deck; deck.Show();
         }
     }
     internal void StartMedia()
     {
-        bool wanted = Settings.MediaWanted;
+        bool wanted = ShownSettings.Any(settings => settings.MediaWanted);
         if (wanted && Media is null) { Media = new MediaSessions(Dispatcher); Media.Changed += RaiseMediaChanged; Media.SetPresentationActive(_presentingMedia.Count > 0, _presentingSystemAudio.Count > 0); _ = Media.StartAsync(); }
         else if (!wanted && Media is not null) { Media.Changed -= RaiseMediaChanged; Media.Dispose(); Media = null; RaiseMediaChanged(); }
         // Switching the setting off leaves full control on until BrimDeck restarts.
@@ -342,15 +381,49 @@ public partial class App : Application
     }
     // The system is read while any panel shows the monitor page open (and briefly after; see SystemSampler) or shows readings in
     // its collapsed row. Processes are listed only for an open page.
-    internal void PresentMonitor(MainWindow deck, bool page, bool strip, bool power = false, bool heldStrip = false)
+    internal MemoryPlan MemoryPlan => MemoryPlan.For(Settings.MemoryMode);
+    internal void PresentMonitor(MainWindow deck, bool page, bool strip, bool power = false, bool heldStrip = false, ExpandedDemand? demand = null)
     {
-        if (page) _presentingMonitor.Add(deck); else _presentingMonitor.Remove(deck);
+        if (page) { _presentingMonitor.Add(deck); _pageDemands[deck] = demand ?? EveryDemand; } else { _presentingMonitor.Remove(deck); _pageDemands.Remove(deck); }
         if (power) _presentingPower.Add(deck); else _presentingPower.Remove(deck);
         if (strip) _stripMonitor.Add(deck); else _stripMonitor.Remove(deck);
         if (strip || heldStrip) _heldStrip.Add(deck); else _heldStrip.Remove(deck);
-        bool wanted = _presentingMonitor.Count + _stripMonitor.Count > 0;
+        ApplyMonitorDemand(lingered: false);
+    }
+    // What the open pages read (the layout of each keeps only the items the table chooses, ExpandedPlan.Demand); a page just closed keeps
+    // asking for what it did while its extras linger. An empty table reads nothing.
+    private const ExpandedDemand EveryDemand = (ExpandedDemand)511;
+    private readonly Dictionary<MainWindow, ExpandedDemand> _pageDemands = [];
+    private bool _monitorSettingsDrives;
+    private bool FindDrivesForLayout => _monitorSettingsDrives && !DisplayPower.Off;
+    internal void WatchMonitorGridDrives(bool open)
+    {
+        if (_monitorSettingsDrives == open) return;
+        _monitorSettingsDrives = open;
+        ApplyMonitorDemand(lingered: false);
+    }
+    private void UpdateMonitorSettingsDemand()
+    {
+        if (_monitorSettingsDrives) ApplyMonitorDemand(lingered: false);
+    }
+    private ExpandedDemand PageDemand()
+    {
+        if (_presentingMonitor.Count > 0)
+        {
+            var all = ExpandedDemand.None;
+            foreach (var deck in _presentingMonitor) all |= _pageDemands.GetValueOrDefault(deck, EveryDemand);
+            return all;
+        }
+        return ExpandedDemand.None;
+    }
+    // lingered: the page's linger just ran out (LingerPageExtras), so a sampler no longer wanted stops at once instead of lingering again.
+    private void ApplyMonitorDemand(bool lingered)
+    {
+        // Process enumeration and per-process GPU PDH only run while a monitor page is actually open.
+        var pageDemand = PageDemand();
+        bool listing = _presentingMonitor.Count > 0 && (pageDemand & ExpandedDemand.Processes) != 0;
+        bool wanted = _presentingMonitor.Count > 0 || _stripMonitor.Count > 0 || FindDrivesForLayout;
         if (Exiting || Monitor is null && !wanted) return;
-        // The sampler reads the choice of graphics adapter on its own thread, where each part is read whole.
         if (Monitor is null)
         {
             Monitor = new SystemSampler(Dispatcher, () => (Settings.MonitorGpu, Settings.MonitorGpuName));
@@ -360,7 +433,8 @@ public partial class App : Application
         }
         // What is read besides the usage is set before the sampler starts, so its first collection already holds it.
         UpdateMonitorExtras();
-        Monitor.SetDemand(wanted, Settings.MonitorInterval, _presentingMonitor.Any(deck => !deck.ShowingPowerDetails));
+        Monitor.UsePlan(MemoryPlan);
+        Monitor.SetDemand(wanted, MemoryPlan.ReadingSeconds(_presentingMonitor.Count > 0), listing, immediate: lingered);
     }
     // Temperatures and drives are read for an open page with them on; also for a collapsed row showing them: the processor's and
     // the graphics adapter's temperatures for a ring showing its own, the drives for the drive reading, and their temperatures when
@@ -369,25 +443,40 @@ public partial class App : Application
     internal void UpdateMonitorExtras()
     {
         bool page = _presentingMonitor.Count > 0;
-        bool overview = _presentingMonitor.Any(deck => !deck.ShowingPowerDetails);
         bool strip = _stripMonitor.Count > 0;
-        var shown = strip ? Core.CompactMonitor.Shown(Settings.CompactReadings) : CompactMonitorItems.None;
-        var held = _heldStrip.Count > 0 ? Core.CompactMonitor.Shown(Settings.CompactReadings) : CompactMonitorItems.None;
-        bool Heat(CompactMonitorItems item, CompactMonitorItems among) => (among & item) != 0 && Settings.CompactReadings.FirstOrDefault(reading => reading.Item == item) is { } reading
-            && (item == CompactMonitorItems.Storage || reading.ShowValue) && CompactFigures.Shows(reading, CompactFigures.Temperature);
+        // Each panel's collapsed row shows its own profile's readings; what any of them shows is read.
+        var rows = _heldStrip.Select(deck => deck.PanelSettings).Distinct().ToList();
+        var held = rows.Aggregate(CompactMonitorItems.None, (items, settings) => items | Core.CompactMonitor.Shown(settings.CompactReadings));
+        // A row that shows its readings is among the held ones (PresentMonitor).
+        var shown = strip ? _stripMonitor.Select(deck => deck.PanelSettings).Distinct().Aggregate(CompactMonitorItems.None, (items, settings) => items | Core.CompactMonitor.Shown(settings.CompactReadings)) : CompactMonitorItems.None;
+        bool Heat(CompactMonitorItems item, CompactMonitorItems among) => (among & item) != 0 && rows.Any(settings => settings.CompactReadings.FirstOrDefault(reading => reading.Item == item) is { } reading
+            && reading.ShowValue && CompactFigures.Shows(reading, CompactFigures.Temperature));
         bool stripDrives = (shown & CompactMonitorItems.Storage) != 0;
-        Monitor?.SetExtras(page && Settings.MonitorTemperatures || Heat(CompactMonitorItems.Cpu, held) || Heat(CompactMonitorItems.Gpu, held),
-            overview && Settings.MonitorStorage || stripDrives,
-            overview && Settings.MonitorStorage && Settings.MonitorTemperatures || Heat(CompactMonitorItems.Storage, shown),
+        // The drives' activity for a row that shows their rates or whose boxes trace their busy share.
+        bool stripActivity = _stripMonitor.Any(deck => deck.PanelSettings.CompactReadings.Any(reading => reading.Item == CompactMonitorItems.Storage && reading.Visible
+            && (reading.ShowValue && (CompactFigures.Shows(reading, CompactFigures.Speed) || CompactFigures.Shows(reading, CompactFigures.Activity)) || reading.Gauge == DriveGauge.Activity)));
+        if (Monitor is not null) { Monitor.GpuUsage = Settings.MonitorGpuUsage; Monitor.TrafficPeriod = Settings.MonitorTrafficPeriod; }
+        var pageDemand = PageDemand();
+        bool Page(ExpandedDemand what) => page && (pageDemand & what) != 0;
+        // The cpu, memory and network are read only when shown by an open page or by the collapsed row's chosen items.
+        Monitor?.SetReads((held & (CompactMonitorItems.Columns | CompactMonitorItems.Cpu)) != 0 || Page(ExpandedDemand.Cpu),
+            (held & CompactMonitorItems.Memory) != 0 || Page(ExpandedDemand.Memory),
+            (held & (CompactMonitorItems.Download | CompactMonitorItems.Upload | CompactMonitorItems.DownloadTotal | CompactMonitorItems.UploadTotal)) != 0 || Page(ExpandedDemand.Network));
+        Monitor?.SetExtras(Page(ExpandedDemand.Temperatures) || Heat(CompactMonitorItems.Cpu, held) || Heat(CompactMonitorItems.Gpu, held),
+            Page(ExpandedDemand.Storage) || stripDrives || FindDrivesForLayout,
+            Page(ExpandedDemand.Storage) && Page(ExpandedDemand.Temperatures) || Heat(CompactMonitorItems.Storage, shown),
             // The watts (the counters, NVIDIA's helper) only for a page that shows the power line or a row that chose the reading; the battery
             // alone also for the row's charge reading.
-            _presentingPower.Count > 0 && PowerKnownToExist || (shown & CompactMonitorItems.Power) != 0,
+            (_presentingPower.Count > 0) && Page(ExpandedDemand.Power) && PowerKnownToExist || (shown & CompactMonitorItems.Power) != 0,
             _presentingMonitor.Any(deck => deck.ShowingPowerDetails) || (shown & CompactMonitorItems.Charge) != 0,
             // The frame rate for a row that shows it, or an open page with room for its line.
-            (shown & CompactMonitorItems.Frames) != 0 || Settings.MonitorFrames && _presentingMonitor.Any(deck => deck.PageShowsFrames),
-            // The graphics adapters for the page and the row's GPU reading (the power asks for them itself).
-            page || (shown & CompactMonitorItems.Gpu) != 0);
-        Monitor?.SetFans(((shown | held) & CompactMonitorItems.Fans) != 0 || Settings.MonitorFans && _presentingMonitor.Any(deck => deck.PageShowsFans), Settings.FanMaximumRpm);
+            (shown & CompactMonitorItems.Frames) != 0 || Page(ExpandedDemand.Frames) && (_presentingMonitor.Any(deck => deck.PageShowsFrames)),
+            // The graphics adapters for the page and the row's GPU reading (the power asks for them itself); also for the process list,
+            // whose rows show each app's GPU.
+            Page(ExpandedDemand.Gpu) || (shown & CompactMonitorItems.Gpu) != 0 || Page(ExpandedDemand.Processes),
+            // The drives' activity for the page's drives, which show it, and for a row that shows it.
+            Page(ExpandedDemand.Storage) || stripActivity);
+        Monitor?.SetFans(((shown | held) & CompactMonitorItems.Fans) != 0 || _presentingMonitor.Any(deck => deck.PageShowsFans), Settings.FanMaximumRpm);
     }
     // The page reads the machine's power only where there may be something to read: not once the sampler knows there is neither a power
     // source nor a battery (a desktop with nothing), so such a page does not keep asking.
@@ -413,6 +502,8 @@ public partial class App : Application
     public void FlushSettings()
     {
         _save.Stop();
+        // The profile in use keeps every change, including those made in place (PanelSettingsEdited).
+        Profiles.Keep(Settings);
         string text = Store.Serialize(Settings);
         _writing = _writing.ContinueWith(_ =>
         {
@@ -445,11 +536,21 @@ public partial class App : Application
     }
     internal void InstallUpdate()
     {
-        if (Updates.PrepareRestart(() => { FinishWriting(); Store.Save(Settings); })) ExitApplication();
+        if (Updates.PrepareRestart(() => { FinishWriting(); Profiles.Keep(Settings); Store.Save(Settings); })) ExitApplication();
     }
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        base.OnSessionEnding(e);
+        if (e.Cancel || Exiting || Store is null) return;
+        _settingsWindow?.RememberSize();
+        FlushSettings();
+        FinishWriting();
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         Microsoft.Win32.SystemEvents.PowerModeChanged -= ActivityPowerChanged;
+        _ruleTimer?.Stop();
         _activityEngine?.Dispose();
         Exiting = true; Lifetime.Cancel(); _save.Stop(); FinishWriting(); StopBackgroundUpdates(); DisplayPower.Uninstall(); Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _tray?.Dispose(); DisposeHotkeys(); WindowDrags?.Dispose(); _listener?.Unregister(null); _settingsEvent?.Dispose();
         Media?.Dispose(); Monitor?.Dispose(); UsbTemperatureAccess.Stop(); SensorGuard.Finish(); Lyrics?.Dispose(); Prices?.Dispose(); _mutex?.Dispose(); base.OnExit(e);

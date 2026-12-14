@@ -41,18 +41,32 @@ public sealed class GpuTotals
 
 // Sums the graphics counters per engine (adapter, physical adapter of a linked group, engine number) and keeps each type's busiest
 // engine. The engine types are kept between readings, so a reading makes no string per counter: the sampler reads several hundred
-// engine instances every second.
+// engine instances every second. ProcessUsage is every process's share of every engine from the same pass (GpuProcessUsage).
 public sealed class GpuCounters
 {
     private readonly HashSet<string> _types = [];
     private readonly Dictionary<(ulong Luid, int Physical, int Engine), (string Type, double Value)> _engines = [];
+    private readonly Dictionary<(ulong Luid, int Physical, int Engine), int> _engineIndex = [];
+    private readonly List<(int Pid, int Engine, double Value)> _processShares = [];
+
+    // The processes' shares from the last Sum; null until a reading or after ForgetProcessUsage.
+    public GpuProcessUsage? ProcessUsage { get; private set; }
+
+    // Drops the last process shares: a failed or closed reading must not keep them (GpuProvider.Sample).
+    public void ForgetProcessUsage() => ProcessUsage = null;
 
     public Dictionary<ulong, GpuTotals> Sum(IReadOnlyList<(string Instance, double Value)> engines,
         IReadOnlyList<(string Instance, double Value)> dedicated, IReadOnlyList<(string Instance, double Value)> shared)
+        => Sum(engines, dedicated, shared, includeProcesses: true);
+
+    public Dictionary<ulong, GpuTotals> Sum(IReadOnlyList<(string Instance, double Value)> engines,
+        IReadOnlyList<(string Instance, double Value)> dedicated, IReadOnlyList<(string Instance, double Value)> shared, bool includeProcesses)
     {
         var totals = new Dictionary<ulong, GpuTotals>();
         var types = _types.GetAlternateLookup<ReadOnlySpan<char>>();
         _engines.Clear();
+        _engineIndex.Clear();
+        _processShares.Clear();
         for (int i = 0; i < engines.Count; i++)
         {
             var (instance, value) = engines[i];
@@ -60,14 +74,22 @@ public sealed class GpuCounters
             int at = instance.IndexOf("engtype_", StringComparison.Ordinal);
             var span = at < 0 ? ReadOnlySpan<char>.Empty : instance.AsSpan(at + 8);
             if (!types.TryGetValue(span, out var type)) { type = span.ToString(); _types.Add(type); }
-            var key = (luid, Number(instance, "_phys_"), Number(instance, "_eng_"));
-            _engines[key] = (type, (_engines.TryGetValue(key, out var engine) ? engine.Value : 0) + value);
+            int physical = Number(instance, "_phys_"), engine = Number(instance, "_eng_");
+            var key = (luid, physical, engine);
+            _engines[key] = (type, (_engines.TryGetValue(key, out var known) ? known.Value : 0) + value);
+            // A process at 0 on an engine adds nothing to any figure; most instances are.
+            if (includeProcesses && value > 0 && GpuReadings.Pid(instance) is { } pid)
+            {
+                if (!_engineIndex.TryGetValue(key, out int index)) _engineIndex[key] = index = _engineIndex.Count;
+                _processShares.Add((pid, index, value));
+            }
         }
         foreach (var ((luid, _, _), (type, value)) in _engines)
         {
             var adapter = Totals(totals, luid);
             adapter.Engines[type] = Math.Max(adapter.Engines.GetValueOrDefault(type), value);
         }
+        ProcessUsage = !includeProcesses ? null : _processShares.Count == 0 ? GpuProcessUsage.None : new GpuProcessUsage(_processShares);
         // An adapter's memory is listed per physical adapter of a linked group; the group's memory is their sum.
         for (int i = 0; i < dedicated.Count; i++)
             if (GpuReadings.Luid(dedicated[i].Instance) is { } luid && totals.TryGetValue(luid, out var adapter)) adapter.Dedicated = (adapter.Dedicated ?? 0) + dedicated[i].Value;
@@ -91,11 +113,66 @@ public sealed class GpuCounters
     }
 }
 
+// Every process's share of every graphics engine (an adapter's engine: adapter, physical adapter, engine number) from one reading
+// of the engine counters, in percent of that engine. A process's figure is its busiest engine across all adapters, as Task
+// Manager's GPU column. Several processes (an app's, folded) are summed per engine first and the busiest engine is taken then:
+// one process on the 3D engine at 40 % and another decoding video at 30 % is 40 %, not 70 %, and work on two adapters is not
+// added up either. Task Manager's group row takes its highest process instead, which reads lower when processes share an engine:
+// measured on an NVIDIA adapter, a second process on the 3D engine raised the driver's own busy figure (nvidia-smi) along with the
+// processes' sum, so their shares take turns rather than overlap and the sum is the engine's real use. A process the counters do
+// not list is at 0.
+public sealed class GpuProcessUsage
+{
+    private readonly Dictionary<int, List<(int Engine, double Value)>> _byPid = [];
+
+    public static GpuProcessUsage None { get; } = new([]);
+
+    // Engine is any number naming one engine within the reading; a process listed twice on one engine is summed.
+    public GpuProcessUsage(IEnumerable<(int Pid, int Engine, double Value)> shares)
+    {
+        foreach (var (pid, engine, value) in shares)
+        {
+            if (!(value > 0)) continue;
+            if (!_byPid.TryGetValue(pid, out var engines)) _byPid[pid] = engines = [];
+            int at = engines.FindIndex(entry => entry.Engine == engine);
+            if (at < 0) engines.Add((engine, value)); else engines[at] = (engine, engines[at].Value + value);
+        }
+    }
+
+    public double Of(int pid)
+    {
+        double most = 0;
+        if (_byPid.TryGetValue(pid, out var engines)) foreach (var (_, value) in engines) most = Math.Max(most, value);
+        return most;
+    }
+
+    public double Of(IEnumerable<int> pids)
+    {
+        Dictionary<int, double>? sums = null;
+        foreach (int pid in pids)
+        {
+            if (!_byPid.TryGetValue(pid, out var engines)) continue;
+            sums ??= [];
+            foreach (var (engine, value) in engines) sums[engine] = sums.GetValueOrDefault(engine) + value;
+        }
+        return sums is null ? 0 : sums.Values.Max();
+    }
+}
+
 public static class GpuReadings
 {
     // Below this much dedicated memory an adapter is taken as integrated where the system cannot say (before Windows 10 2004):
     // integrated adapters report a small carve-out (Intel 128 MB, AMD 512 MB by default), discrete ones their own memory.
     public const ulong IntegratedBelow = 1UL << 30;
+
+    // The process id in an engine instance name: "pid_1234_luid_0x…"; null without one (adapter memory, or a broken name).
+    public static int? Pid(ReadOnlySpan<char> instance)
+    {
+        if (!instance.StartsWith("pid_", StringComparison.Ordinal)) return null;
+        var rest = instance[4..];
+        int end = rest.IndexOf('_');
+        return int.TryParse(end < 0 ? rest : rest[..end], out int pid) ? pid : null;
+    }
 
     // The LUID in an engine or adapter memory instance name: "pid_1234_luid_0x00000000_0x0000C5E2_phys_0_eng_0_engtype_3D" or
     // "luid_0x00000000_0x0000C5E2_phys_0". The high part comes first.

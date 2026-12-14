@@ -96,6 +96,7 @@ internal sealed class Renderer(App app, string output, string language, string[]
         Directory.CreateDirectory(folder);
         var offline = new HttpClient(new Offline());
         _settings = BuildSettings();
+        Profiles.Normalize(_settings);
         Program.SetProperty(app, "Settings", _settings);
         Program.SetProperty(app, "Store", new SettingsStore(folder));
         Program.SetProperty(app, "Prices", new Pricing(folder, offline));
@@ -154,8 +155,120 @@ internal sealed class Renderer(App app, string output, string language, string[]
         if (scenes.Contains("usb-storage")) await FanPageScenes(usb: true);
         if (scenes.Contains("ai-width")) await AiWidthScenes();
         if (scenes.Contains("quota-forecast")) await QuotaForecastScenes();
+        if (scenes.Contains("selected")) await SelectedScenes();
         if (scenes.Contains("power-details")) await PowerDetailScenes();
         Directory.Delete(folder, true);
+    }
+
+    private async Task SelectedScenes()
+    {
+        Program.SetProperty(app, "Exiting", true);
+        _settings.Animations = _settings.AiStatusAnimations = _settings.QuotaAlerts = false;
+        _settings.Style = CompactStyle.Capsule; _settings.UsagePage = true;
+        _settings.Apps = [new() { QuotaSource = ProviderId.Codex, UsageSource = ProviderId.Codex }, new() { QuotaSource = ProviderId.Claude, UsageSource = ProviderId.Claude }];
+        Program.SetField(_deck, "_aiTasksPage", false);
+        SelectPage(DeckPage.Usage);
+        var today = DateTime.Today;
+        TokenEntry Record(int daysAgo, string model, long tokens, decimal? cost) =>
+            new(daysAgo + ":" + model, new DateTimeOffset(today.AddDays(-daysAgo).AddHours(daysAgo == 0 ? 0 : 12)), model, tokens, 0, 0, 0, 0, cost);
+        var codex = new ProviderSnapshot(ProviderId.Codex) { UsageAvailable = true, Entries =
+        [
+            Record(6, "gpt-example", 18_000_000, 4.20m), Record(5, "gpt-example", 24_000_000, 2.80m),
+            Record(4, "example-unknown-price", 8_000_000, null), Record(3, "gpt-example", 11_000_000, 1.70m),
+            Record(1, "example-free", 5_000_000, 0m), Record(0, "gpt-example", 32_000_000, 6.20m),
+            .. Enumerable.Range(0, 8).Select(index => Record(0, "model-" + index, 100_000 * (index + 1), .05m))
+        ] };
+        var claude = new ProviderSnapshot(ProviderId.Claude) { UsageAvailable = true, UsageComplete = false,
+            Entries = [Record(0, "claude-example", 48_000_000, 3.50m)] };
+        static IEnumerable<DependencyObject> Nodes(DependencyObject parent)
+        {
+            yield return parent;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+                foreach (var child in Nodes(VisualTreeHelper.GetChild(parent, i))) yield return child;
+        }
+        var shown = (FrameworkElement)_deck.FindName("UsageContent")!;
+        FrameworkElement Find(string id) => Nodes(shown).OfType<FrameworkElement>().Single(node =>
+            System.Windows.Automation.AutomationProperties.GetAutomationId(node) == id);
+        void Click(string id) => ((System.Windows.Controls.Button)Find(id)).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+
+        _settings.Width = 820; _settings.Height = 320;
+        Refresh(); _deck.SetExpanded(true, true); _deck.SetSnapshots([codex, claude]);
+        Program.Call(_deck, "OpenModelDetails", [typeof(ProviderId), typeof(int)], ProviderId.Codex, 7);
+        Program.Call(_deck, "ToggleModelApp", [typeof(ProviderId)], ProviderId.Claude);
+        await Settle();
+        foreach (string mode in new[] { "day", "hour", "cost", "tokens" })
+        {
+            Click("model-trend-" + mode); await Settle();
+            if (Find("model-usage-trend-graph").ActualWidth <= 0) throw new InvalidOperationException("Empty trend plot");
+            await SaveAiIsland("trend-" + mode);
+        }
+        Program.SetField(_deck, "_details", false);
+        var activity = AiActivitySnapshot.Parse(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "ai-activity-fixture.json")));
+        Program.SetProperty(app, "Activity", activity); Program.SetProperty(app, "ActivityState", "ready");
+
+        _settings.AiActivityEnabled = true;
+        Program.SetField(_deck, "_aiTasksPage", true);
+        foreach (var state in Enum.GetValues<ActivityFilter>())
+        {
+            Program.SetField(_deck, "_aiFilter", state);
+            _deck.RenderUsage(); await Settle();
+            if (state is ActivityFilter.All or ActivityFilter.Running) await SaveAiIsland("tasks-" + state);
+        }
+        Console.WriteLine("PASS: stacked trend, time and cost switches, five task filters.");
+        Program.SetField(_deck, "_preview", true);
+        Program.SetField(_deck, "_previewExpanded", true);
+        bool usb = true;
+        _settings.Animations = false; _settings.MonitorFans = true; _settings.CapsuleMonitor = false;
+        const ulong gb = 1UL << 30;
+        StorageDrive[] drives = [new(0, "Demo SSD", [new("C:", "System", 476 * gb, 104 * gb)]) { Temperature = new("Demo SSD", 43) },
+            new(1, "Demo SSD", [new("E:", "Data", 1740 * gb, 205 * gb)]) { Temperature = new("Demo SSD", 42) }];
+        if (usb)
+        {
+            _settings.MonitorTemperatures = true;
+            drives = [.. drives, new(2, "USB disk", [new("D:", "", 11175 * gb, 8800 * gb)]) { External = true, Temperature = new("USB disk", 39) },
+                new(3, "USB disk", [new("F:", "", 11175 * gb, 4120 * gb)]) { External = true, Temperature = new("USB disk", 41) }];
+        }
+
+        drives = drives.Select((d, i) => d with { Activity = new DiskActivity(0.1 * (i+1), 75_000_000 / (i+1), 8_000_000 * i) }).ToArray();
+        _settings.MonitorPower = _settings.MonitorStorage = true;
+        var sample = MonitorSample() with { Fans = new FanSample(4760, 4607), Power = new PowerSample(53, PowerOrigin.Estimated, PowerSource.Components, []), Storage = drives };
+        // Seed a paused sampler with invented hardware states. Exiting prevents its worker from starting.
+        var samplerType = Type.GetType("BrimDeck.Native.SystemSampler, BrimDeck")!;
+        using var sampler = (IDisposable)Activator.CreateInstance(samplerType, Program.Any, null,
+            [Dispatcher.CurrentDispatcher, (Func<(string?, string?)>)(() => (null, null))], null)!;
+        var storage = Program.Field(sampler, "_storage")!;
+        Program.SetField(storage, "_count", drives.Length); Program.SetField(storage, "_drives", SensorState.Found); Program.SetField(storage, "_temperatures", SensorState.Found);
+        var fanProvider = Activator.CreateInstance(Type.GetType("BrimDeck.Native.ClevoFans, BrimDeck")!, Program.Any, null, [null], null)!;
+        Program.SetProperty(fanProvider, "State", SensorState.Found); Program.SetField(sampler, "_fans", fanProvider);
+        Program.SetProperty(sampler, "Latest", sample); Program.SetProperty(app, "Monitor", sampler);
+        SelectPage(DeckPage.Monitor); _deck.SetExpanded(true, true);
+
+
+        foreach (bool grid in new[] { false, true })
+        {
+            if (grid) _settings.ExpandedGridTiles = ExpandedGrid.Seed(_settings, ["C:", "D:", "E:", "F:"]);
+            _settings.ExpandedCustomCards = grid;
+            _settings.MonitorSort = ProcessSort.Gpu;
+            foreach (var (width, height, scale) in new[] { (1008, 340, 100), (760, 265, 125), (440, 260, 150) })
+            {
+                _settings.PanelScale = scale; _settings.MonitorWidth = width; _settings.MonitorHeight = height;
+                Refresh(); SelectPage(DeckPage.Monitor); _deck.SetExpanded(true, true); await Settle();
+                Program.Call(_deck, "MonitorUpdated", [typeof(MonitorSnapshot)], sample); await Settle();
+                if (!(bool)Program.Field(_deck, "_expanded")!) throw new InvalidOperationException("Expected expanded view");
+                var fans = (FrameworkElement?)Program.Field(_deck, "_monitorFans");
+                if (fans is null || fans.ActualHeight < 10) throw new InvalidOperationException("Missing fan row");
+                await SaveAiIsland($"monitor-{grid}-{width}");
+                Program.Call(_deck, "OpenPowerDetails", []); await Settle();
+                if (Program.Field(_deck, "_powerDetail") is null) throw new InvalidOperationException("Missing power details");
+                Program.Call(_deck, "ClosePowerDetails", []); await Settle();
+                var host = (System.Windows.Controls.Panel)_deck.FindName("MonitorContent")!;
+                if (!host.Children.Contains((UIElement)Program.Field(_deck, "_monitorView")!)) throw new InvalidOperationException("Could not return from power details");
+            }
+        }
+        Console.WriteLine("PASS: automatic and grid layouts, USB drives, fan readings and power details at three panel scales.");
+        Program.SetProperty(app, "Monitor", null);
+        foreach (int index in Enumerable.Range(0, 13))
+            await SettingsPage("selected-settings-" + index, index);
     }
 
     private async Task PowerDetailScenes()
@@ -1086,7 +1199,7 @@ internal sealed class Renderer(App app, string output, string language, string[]
         using var sampler = (IDisposable)Activator.CreateInstance(samplerType, Program.Any, null,
             [Dispatcher.CurrentDispatcher, (Func<(string?, string?)>)(() => (null, null))], null)!;
         var storage = Program.Field(sampler, "_storage")!;
-        Program.SetField(storage, "_count", Storage.VolumeCount(drives)); Program.SetField(storage, "_drives", SensorState.Found); Program.SetField(storage, "_temperatures", SensorState.Found);
+        Program.SetField(storage, "_count", drives.Length); Program.SetField(storage, "_drives", SensorState.Found); Program.SetField(storage, "_temperatures", SensorState.Found);
         var fanProvider = Activator.CreateInstance(Type.GetType("BrimDeck.Native.ClevoFans, BrimDeck")!, Program.Any, null, [null], null)!;
         Program.SetProperty(fanProvider, "State", SensorState.Found); Program.SetField(sampler, "_fans", fanProvider);
         Program.SetProperty(sampler, "Latest", sample); Program.SetProperty(app, "Monitor", sampler);
@@ -1100,8 +1213,8 @@ internal sealed class Renderer(App app, string output, string language, string[]
                 _settings.MonitorWidth = width; _settings.MonitorHeight = height; Refresh(); await Settle();
                 var view = (FrameworkElement)Program.Field(_deck, "_monitorView")!;
                 Program.Call(view, "Update", [typeof(MonitorSnapshot), typeof(bool)], sample, false); await Settle();
-                var fans = Program.Field(view, "_fans") as FrameworkElement ?? throw new InvalidOperationException($"Missing fan row at {width}×{height}.");
-                var readings = (FrameworkElement)Program.Field(view, "_readings")!;
+                var fans = Program.Field(_deck, "_monitorFans") as FrameworkElement ?? throw new InvalidOperationException($"Missing fan row at {width}×{height}.");
+                var readings = (FrameworkElement)_deck.FindName("Island")!;
                 var position = fans.TranslatePoint(new Point(), readings);
                 if (position.Y < 0 || position.Y + fans.ActualHeight > readings.ActualHeight + 1) throw new InvalidOperationException("Fan row extends beyond the monitor page.");
                 if (fans.ToolTip is not string help || !help.Contains("CPU 4760 RPM") || !help.Contains("GPU 4607 RPM")) throw new InvalidOperationException("Fan details missing one of the physical fans.");
@@ -1111,19 +1224,19 @@ internal sealed class Renderer(App app, string output, string language, string[]
                 {
                     var diskView = (FrameworkElement)Program.Field(view, "_storage")!;
                     var rows = (IReadOnlyList<StorageRow>)Program.Field(diskView, "_rows")!;
-                    if (!rows.Select(row => row.Label).SequenceEqual(["C:", "D:", "E:", "F:"])) throw new InvalidOperationException("USB capacity rows are missing.");
+                    if (!rows.Select(row => row.Label).Order().SequenceEqual(["C:", "D:", "E:", "F:"])) throw new InvalidOperationException("USB capacity rows are missing.");
                     if (rows.First(row => row.Label == "D:").Celsius != 39 || rows.First(row => row.Label == "F:").Celsius != 41) throw new InvalidOperationException("USB temperatures are missing from the page.");
                 }
                 await SaveAiIsland($"{(usb ? "usb-storage" : "fan-page")}-{palette}-{width}x{height}");
-                Program.Call(view, "Update", [typeof(MonitorSnapshot), typeof(bool)], sample with { Fans = Reading<FanSample>.Unavailable("temporary") }, false);
+                Program.Call(_deck, "MonitorUpdated", [typeof(MonitorSnapshot)], sample with { Fans = Reading<FanSample>.Unavailable("temporary") });
                 if (fans.ToolTip is not string unavailable || unavailable.Contains("0 RPM")) throw new InvalidOperationException("Missing telemetry became zero RPM.");
             }
         }
         Program.SetProperty(fanProvider, "State", SensorState.None); Refresh(); await Settle();
-        if (Program.Field(Program.Field(_deck, "_monitorView")!, "_fans") is not null) throw new InvalidOperationException("Unsupported fan hardware kept an empty row.");
+        if (Program.Field(_deck, "_monitorFans") is not null) throw new InvalidOperationException("Unsupported fan hardware kept an empty row.");
         Program.SetProperty(fanProvider, "State", SensorState.Found);
         _settings.MonitorFans = false; Refresh(); await Settle();
-        if (Program.Field(Program.Field(_deck, "_monitorView")!, "_fans") is not null) throw new InvalidOperationException("Fan visibility switch did not hide the page row.");
+        if (Program.Field(_deck, "_monitorFans") is not null) throw new InvalidOperationException("Fan visibility switch did not hide the page row.");
         Program.SetProperty(app, "Monitor", null);
         if (usb)
         {
@@ -1197,7 +1310,7 @@ internal sealed class Renderer(App app, string output, string language, string[]
             App(3304, "Windows PowerShell", "powershell.exe", [9, 8, 9, 8, 9], 160, 2, Path.Combine(system, @"WindowsPowerShell\v1.0\powershell.exe")),
             App(2210, "Microsoft Edge", "msedge.exe", [6, 7, 6, 7, 6], 720, 5)
         ];
-        var processes = new ProcessList(ProcessSample.Folded(apps, ProcessSort.Cpu), ProcessSample.Folded(apps, ProcessSort.Memory));
+        var processes = ProcessSample.FoldedRanks(apps.Select((sample, i) => sample with { GpuPercent = (i * 17 % 33) / 10d }), null);
         double[] History(Func<int, double> reading) => [.. Enumerable.Range(tick - 59, 60).Select(reading)];
         return new MonitorSnapshot(DateTimeOffset.Now, count, cpu, memory, network, gpu, processes)
         {

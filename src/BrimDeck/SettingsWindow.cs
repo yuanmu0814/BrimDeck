@@ -29,10 +29,10 @@ public sealed partial class SettingsWindow : Window
     private readonly TextBlock _status = new() { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
     private ScrollViewer _scroll = null!;
     private static string[] _pages => [Loc.T("常规", "General"), Loc.T("收起外观", "Collapsed view"), Loc.T("展开外观", "Expanded view"),
-        Loc.T("配额与统计", "Quotas and usage"), Loc.T("模型价格", "Model prices"), Loc.T("样式", "Style"), Loc.T("播放器", "Players"), Loc.T("关于 BrimDeck", "About BrimDeck"), Loc.T("面板主题", "Panel theme"), Loc.T("显示与读数", "Display and readings"), Loc.T("增强传感器", "Enhanced sensors"), Loc.T("快捷键", "Shortcuts")];
+        Loc.T("配额与统计", "Quotas and usage"), Loc.T("模型价格", "Model prices"), Loc.T("样式", "Style"), Loc.T("播放器", "Players"), Loc.T("关于 BrimDeck", "About BrimDeck"), Loc.T("面板主题", "Panel theme"), Loc.T("显示与读数", "Display and readings"), Loc.T("增强传感器", "Enhanced sensors"), Loc.T("快捷键", "Shortcuts"), Loc.T("显示器与配置", "Displays and profiles")];
     // The order of the pages in the navigation; the theme page (ThemePage) and the shortcuts (HotkeysPage) are listed with the
     // basic pages, and the system monitor's page (MonitorSettingsPage) has its own group after music, before About.
-    private static readonly int[] PageOrder = [0, 1, 2, ThemePage, HotkeysPage, 3, 4, 5, 6, MonitorSettingsPage, SensorsPage, 7];
+    private static readonly int[] PageOrder = [0, 1, 2, ThemePage, ProfilesPage, HotkeysPage, 3, 4, 5, 6, MonitorSettingsPage, SensorsPage, 7];
     private int _page;
     private bool _preview;
     private StackPanel? _appRows;
@@ -115,11 +115,11 @@ public sealed partial class SettingsWindow : Window
         _app.Updates.Changed += UpdatesChanged;
         Native.SensorGuard.Changed += SensorStopsChanged;
         SizeChanged += (_, _) => { if (_priceTable is not null) _priceTable.Height = Math.Max(220, ActualHeight - PriceTableReserve); };
-        Closed += (_, _) => { WatchThemeFolder(false); EndAppDrag(false, false); _updateOpenGeneration++; _app.Updates.Changed -= UpdatesChanged; Native.SensorGuard.Changed -= SensorStopsChanged; SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _app.Prices.Changed -= PricesChanged; _exceptionsReservedHeight = 0; _exceptionsOpen = false; _exceptionsHost = null; _scroll.ScrollChanged -= ExceptionsScrollChanged; if (!_app.Exiting) { _app.Deck.Preview(false); _app.FlushSettings(); } };
+        Closed += (_, _) => { WatchThemeFolder(false); EndAppDrag(false, false); _updateOpenGeneration++; _app.Updates.Changed -= UpdatesChanged; Native.SensorGuard.Changed -= SensorStopsChanged; SystemEvents.UserPreferenceChanged -= SystemThemeChanged; _app.Prices.Changed -= PricesChanged; _exceptionsReservedHeight = 0; _exceptionsOpen = false; _exceptionsHost = null; _scroll.ScrollChanged -= ExceptionsScrollChanged; if (!_app.Exiting) { _app.PreviewDeck.Preview(false); _app.FlushSettings(); } };
         StateChanged += (_, _) =>
         {
             UpdateCaption();
-            if (WindowState == WindowState.Minimized) { _preview = false; _app.Deck.Preview(false); }
+            if (WindowState == WindowState.Minimized) { _preview = false; _app.PreviewDeck.Preview(false); }
         };
         RebuildTheme();
     }
@@ -310,32 +310,40 @@ public sealed partial class SettingsWindow : Window
         _appRowMotionVersions.Clear();
         _sourceRows.Clear();
         _appRows = null;
-        if (page != _page && _preview) { _preview = false; _app.Deck.Preview(false); }
+        if (page != _page && _preview) { _preview = false; _app.PreviewDeck.Preview(false); }
         // Rebuilding the same page after a change keeps the reader where they were; only switching pages starts at the top.
         double keep = page == _page ? Math.Max(_scroll.VerticalOffset, _keptOffset) : 0; _keptOffset = 0;
         // The exception list's reserved height only lasts for this visit of the page.
         _exceptionsReservedHeight = 0; _exceptionsOpen = false; _exceptionsHost = null;
         _scroll.ScrollChanged -= ExceptionsScrollChanged;
         _refreshSensors = null;
-        _page = page; _navigation.Children.Clear(); _content.Children.Clear(); _aboutUpdateView = null; _scroll.ScrollToTop();
-        foreach (int i in PageOrder)
+        bool rebuildNavigation = page != _page || _navigation.Children.Count == 0 || _navigationLanguage != Loc.Language;
+        _page = page; _content.Children.Clear(); _aboutUpdateView = null;
+        if (keep == 0) _scroll.ScrollToTop();
+        if (rebuildNavigation)
         {
-            if (i is 0 or 3 or 5 or 7 or MonitorSettingsPage)
+            _navigationLanguage = Loc.Language;
+            _navigation.Children.Clear();
+            foreach (int i in PageOrder)
             {
-                var group = TextLine(i switch { 0 => Loc.T("基础设置", "Basics"), 3 => Loc.T("AI 用量", "AI usage"), MonitorSettingsPage => Loc.T("系统监控", "System monitor"), 5 => Loc.T("音乐", "Music"), _ => Loc.T("关于", "About") },10.5,TextTertiary);
-                group.Margin = new Thickness(12, i == 0 ? 0 : 24, 0, 8); _navigation.Children.Add(group);
+                if (i is 0 or 3 or 5 or 7 or MonitorSettingsPage)
+                {
+                    var group = TextLine(i switch { 0 => Loc.T("基础设置", "Basics"), 3 => Loc.T("AI 用量", "AI usage"), MonitorSettingsPage => Loc.T("系统监控", "System monitor"), 5 => Loc.T("音乐", "Music"), _ => Loc.T("关于", "About") },10.5,TextTertiary);
+                    group.Margin = new Thickness(12, i == 0 ? 0 : 24, 0, 8); _navigation.Children.Add(group);
+                }
+                int target=i; bool selected=page==i;
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                var icon = NavigationIcon(i, selected ? TextPrimary : TextSecondary); icon.Margin = new Thickness(0,0,10,0); row.Children.Add(icon);
+                row.Children.Add(TextLine(i == 7 ? "BrimDeck" : _pages[i],12.5,selected ? TextPrimary : TextSecondary,selected ? FontWeights.Medium : FontWeights.Normal));
+                if (i == 7) { _updateBadge = UpdateBadge(); row.Children.Add(_updateBadge); }
+                var button=new Button { Style=(Style)FindResource("SettingsNav"),Content=row,Margin=new Thickness(0,0,0,4),Tag=selected ? "Selected" : null };
+                button.Click += (_, _) => { if (_page != target) ShowPage(target); }; AutomationProperties.SetName(button,_pages[i]); _navigation.Children.Add(button);
+                // The rebuilt list keeps its scroll position; a page opened from elsewhere (the tray, a link) is brought into view.
+                if (selected) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => { if (button.IsLoaded) button.BringIntoView(); });
             }
-            int target=i; bool selected=page==i;
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var icon = NavigationIcon(i, selected ? TextPrimary : TextSecondary); icon.Margin = new Thickness(0,0,10,0); row.Children.Add(icon);
-            row.Children.Add(TextLine(i == 7 ? "BrimDeck" : _pages[i],12.5,selected ? TextPrimary : TextSecondary,selected ? FontWeights.Medium : FontWeights.Normal));
-            if (i == 7) { _updateBadge = UpdateBadge(); row.Children.Add(_updateBadge); }
-            var button=new Button { Style=(Style)FindResource("SettingsNav"),Content=row,Margin=new Thickness(0,0,0,4),Tag=selected ? "Selected" : null };
-            button.Click+=(_,_)=>ShowPage(target); AutomationProperties.SetName(button,_pages[i]); _navigation.Children.Add(button);
-            // The rebuilt list keeps its scroll position; a page opened from elsewhere (the tray, a link) is brought into view.
-            if (selected) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => { if (button.IsLoaded) button.BringIntoView(); });
+            // The About page is titled by the wordmark itself, so the name does not appear twice.
         }
-        // The About page is titled by the wordmark itself, so the name does not appear twice.
+
         var head = new DockPanel { Margin = new Thickness(0,0,0,page == 7 ? 10 : 20) };
         if (page is < 4 or 5 or 6 or ThemePage or MonitorSettingsPage or HotkeysPage)
         {
@@ -343,13 +351,14 @@ public sealed partial class SettingsWindow : Window
             var reset=ActionButton(Loc.T("恢复默认", "Restore defaults"),()=>{ if(Confirm(Loc.T("恢复默认", "Restore defaults"),ResetConfirmText(page),Loc.T("恢复默认", "Restore defaults")))ResetPage(); }); reset.FontSize=11; DockPanel.SetDock(reset,Dock.Right); head.Children.Add(reset);
         }
         head.Children.Add(page == 7 ? Wordmark(28) : TextLine(_pages[page],24,TextPrimary,FontWeights.SemiBold)); _content.Children.Add(head);
-        switch(page) { case 0: General(); break; case 1: Compact(); break; case 2: Expanded(); break; case 3: Pages(); break; case 4: ModelPrices(); break; case 5: MusicStyle(); break; case 6: Players(); break; case 7: About(); break; case ThemePage: ThemesPage(); break; case MonitorSettingsPage: MonitorSettings(); break; case SensorsPage: SensorsSettings(); break; case HotkeysPage: HotkeysSettings(); break; }
+        switch(page) { case 0: General(); break; case 1: Compact(); break; case 2: Expanded(); break; case 3: Pages(); break; case 4: ModelPrices(); break; case 5: MusicStyle(); break; case 6: Players(); break; case 7: About(); break; case ThemePage: ThemesPage(); break; case MonitorSettingsPage: MonitorSettings(); break; case SensorsPage: SensorsSettings(); break; case HotkeysPage: HotkeysSettings(); break; case ProfilesPage: ProfilesSettings(); break; }
         if (_content.Children[^1] is Border lastGroup) lastGroup.Margin = new Thickness(lastGroup.Margin.Left, lastGroup.Margin.Top, lastGroup.Margin.Right, 0);
         // Apply the offset before the frame is drawn, so the rebuilt page never shows its top for a frame.
         if (keep > 0) { _scroll.UpdateLayout(); _scroll.ScrollToVerticalOffset(keep); _scroll.UpdateLayout(); }
         RestoreFocus();
     }
     // The scroll position of the page being rebuilt by a theme change, whose scroll viewer is replaced.
+    private string? _navigationLanguage;
     private double _keptOffset;
     private static Path NavigationIcon(int page, string color) => Stroke(page switch
     {
@@ -360,6 +369,7 @@ public sealed partial class SettingsWindow : Window
         4 => "M 1,2 H 15 V 14 H 1 Z M 1,6 H 15 M 1,10 H 15 M 6,2 V 14",
         6 => "M 1,2 H 15 V 14 H 1 Z M 6.5,5.5 L 11,8 L 6.5,10.5 Z",
         MonitorSettingsPage => "M 1,9 H 4 L 6,4 L 9,13 L 11,7 L 12,9 H 15",
+        ProfilesPage => "M 1,2 H 15 V 11 H 1 Z M 8,11 V 14 M 5,14 H 11",
         SensorsPage => "M 4,4 H 12 V 12 H 4 Z M 6,1 V 4 M 10,1 V 4 M 6,12 V 15 M 10,12 V 15 M 1,6 H 4 M 1,10 H 4 M 12,6 H 15 M 12,10 H 15",
         HotkeysPage => "M 1,3 H 15 V 13 H 1 Z M 4,6 V 6.1 M 7,6 V 6.1 M 10,6 V 6.1 M 13,6 V 6.1 M 4,10 H 12",
         ThemePage => "M 8,1 C 4,1 1,4 1,8 C 1,12 4,15 8,15 C 9.4,15 9.6,13.6 8.8,12.8 C 8,12 8.6,10.5 10,10.5 H 12 C 13.7,10.5 15,9.2 15,7.5 C 15,4 12,1 8,1 Z M 4.6,8 V 8.1 M 6,4.8 V 4.9 M 9.6,4.4 V 4.5 M 12,6.8 V 6.9",
@@ -378,9 +388,15 @@ public sealed partial class SettingsWindow : Window
                 help: Loc.T("关闭后，再次打开 BrimDeck 即可显示隐藏的面板并打开设置。",
                     "When off, open BrimDeck again to show hidden panels and open the settings.")),
             Toggle(Loc.T("空闲时释放内存", "Free memory when idle"), S.TrimMemoryWhenIdle, value => Change(s => s.TrimMemoryWhenIdle = value),
-                help: Loc.T("面板收起 45 秒后释放暂时不用的内存，最多每 5 分钟一次。开启后内存占用更低，但下次展开时可能稍有卡顿。",
-                    "45 seconds after the panel collapses, memory not in use is released, at most once every 5 minutes. Memory use is lower, but the next time the panel opens it may stutter slightly.")),
+                help: Loc.T("面板收起且设置窗口关闭后自动回收闲置内存。省资源模式回收更频繁，重新展开时可能稍有延迟。",
+                    "Reclaim unused memory when all panels are collapsed and settings are closed. Saver reclaims more often. Reopening may take a moment.")),
             Row(Loc.T("退出 BrimDeck", "Exit BrimDeck"), ActionButton(Loc.T("退出", "Exit"), _app.ExitApplication)));
+        Group(MusicChoice(Loc.T("资源占用", "Resource usage"), S.MemoryMode,
+            [(MemoryMode.Saver, Loc.T("省资源", "Saver")), (MemoryMode.Balanced, Loc.T("平衡", "Balanced")), (MemoryMode.Smooth, Loc.T("流畅", "Smooth"))],
+            mode => Change(s => s.MemoryMode = mode)),
+            Row(Loc.T("回收 BrimDeck 内存", "Free BrimDeck memory"), ActionButton(Loc.T("立即回收", "Free now"), _app.ReclaimMemory)),
+            Toggle(Loc.T("兼容 NVIDIA 显示模式切换", "NVIDIA display mode compatibility"), S.NvidiaDisplayCompatibility, v => Change(s => s.NvidiaDisplayCompatibility = v),
+                help: Loc.T("重启后，BrimDeck 将使用软件绘制，便于双显卡电脑切换显示模式。", "Use software drawing after restart to allow display switching on dual-GPU computers.")));
         SectionTitle(Loc.T("外观与语言", "Appearance and language"));
         var themes = new UniformGrid { Columns=3,Width=292 };
         foreach(var theme in Enum.GetValues<SettingsTheme>())
@@ -406,7 +422,12 @@ public sealed partial class SettingsWindow : Window
         AutomationProperties.SetName(scale,Loc.T("缩放", "Scale")); PopupMotion.Attach(scale);
         scale.SelectionChanged+=(_,_)=> { if(scale.SelectedIndex>=0) { var value=scales[scale.SelectedIndex]; Change(s=>s.PanelScale=value); } };
         Group(Row(Loc.T("主题", "Theme"),SegmentBorder(themes)),Row(Loc.T("语言", "Language"),language),Row(Loc.T("缩放", "Scale"),scale));
-        DisplayChoice(); Interaction(); WindowRules();
+        SectionTitle(Loc.T("面板透明度", "Panel transparency"));
+        Group(SliderRow(Loc.T("收起背景", "Collapsed background"), S.CompactTransparency, 0, 100, 1, "%", v => Change(s => s.CompactTransparency = (int)v)),
+            SliderRow(Loc.T("展开背景", "Expanded background"), S.ExpandedTransparency, 0, 100, 1, "%", v => Change(s => s.ExpandedTransparency = (int)v)),
+            SliderRow(Loc.T("边框", "Border"), S.BorderTransparency, 0, 100, 1, "%", v => Change(s => s.BorderTransparency = (int)v)),
+            SliderRow(Loc.T("文字与图标", "Text and icons"), S.ContentTransparency, 0, 90, 1, "%", v => Change(s => s.ContentTransparency = (int)v)));
+        Interaction(); WindowRules();
     }
     // Either the primary display, or any set of displays, each with its own switch. A chosen display that is not
     // connected keeps its switch, marked, so that it can be removed. The last switch that is on cannot be turned off.
@@ -462,7 +483,7 @@ public sealed partial class SettingsWindow : Window
     }
     // Monitors were connected, removed or rearranged; the list of displays is built again.
     // A taskbar that appeared, moved or went away also shows or hides the collapsed group's anchor row.
-    internal void DisplaysChanged() { if (!IsLoaded) return; if (_page is 0 or 1) ShowPage(_page); }
+    internal void DisplaysChanged() { if (!IsLoaded) return; if (_page is 0 or 1 or ProfilesPage) ShowPage(_page); }
     private void Compact()
     {
         SectionTitle(Loc.T("快捷操作", "Shortcuts"));
@@ -632,6 +653,8 @@ public sealed partial class SettingsWindow : Window
             switch(_page)
             {
                 case 0:s.LaunchAtStartup=false;s.ShowTrayIcon=defaults.ShowTrayIcon;s.TrimMemoryWhenIdle=defaults.TrimMemoryWhenIdle;s.Theme=defaults.Theme;s.Language=Loc.SystemLanguage();s.OpenDelay=defaults.OpenDelay;s.ClickToExpand=defaults.ClickToExpand;s.CloseDelay=defaults.CloseDelay;s.Animations=defaults.Animations;s.AnimationDuration=defaults.AnimationDuration;s.ForceTopmost=defaults.ForceTopmost;s.Maximized=defaults.Maximized;s.Borderless=defaults.Borderless;s.Exclusive=defaults.Exclusive;s.FullscreenRules=[];s.Display=defaults.Display;s.DisplayMonitors=[];s.PanelScale=defaults.PanelScale;
+                    s.CompactTransparency = s.ExpandedTransparency = s.BorderTransparency = s.ContentTransparency = 0;
+                    s.MemoryMode = defaults.MemoryMode; s.NvidiaDisplayCompatibility = defaults.NvidiaDisplayCompatibility;
                     s.ClickThrough=defaults.ClickThrough;s.ClickThroughPanel=defaults.ClickThroughPanel;break;
                 case HotkeysPage:foreach(var kind in Enum.GetValues<HotkeyKind>())s.SetHotkey(kind,defaults.Hotkey(kind));break;
                 case 1:s.Style=defaults.Style;s.NotchSummary=defaults.NotchSummary;s.QuotaRingLetters=defaults.QuotaRingLetters;s.NotchMusic=defaults.NotchMusic;s.CapsuleSummary=defaults.CapsuleSummary;s.CapsuleMusic=defaults.CapsuleMusic;s.MusicIndicatorProgress=defaults.MusicIndicatorProgress;
@@ -641,8 +664,11 @@ public sealed partial class SettingsWindow : Window
                     PanelThemes.ApplyClock(PanelTheme.Current,s);break;
                 case 2:s.UsagePage=true;s.MusicPage=defaults.MusicPage;s.DefaultPage=defaults.DefaultPage;s.RightClickSettings=defaults.RightClickSettings;s.Width=defaults.Width;s.Height=defaults.Height;s.QuickSize=null;s.MusicWidth=defaults.MusicWidth;s.MusicHeight=defaults.MusicHeight;s.MouseWheel=defaults.MouseWheel;s.ExpandAtPointer=defaults.ExpandAtPointer;
                     s.MonitorPage=defaults.MonitorPage;s.MonitorWidth=defaults.MonitorWidth;s.MonitorHeight=defaults.MonitorHeight;s.PageOrder=defaults.PageOrder;break;
-                case MonitorSettingsPage:s.MonitorPalette=defaults.MonitorPalette;s.MonitorCustomColors=defaults.MonitorCustomColors;s.CompactWarningColor=null;s.CompactCriticalColor=null;s.CompactSmoothing=defaults.CompactSmoothing;s.MonitorInterval=defaults.MonitorInterval;s.MonitorProcesses=defaults.MonitorProcesses;s.MonitorSort=defaults.MonitorSort;s.MonitorMain=defaults.MonitorMain;s.MonitorProcessView=defaults.MonitorProcessView;
-                    s.CompactMonitor=defaults.CompactMonitor;s.CompactMonitorItems=defaults.CompactMonitorItems;s.CompactReadings=defaults.CompactReadings;s.FanMaximumRpm=defaults.FanMaximumRpm;s.MonitorFans=defaults.MonitorFans;s.NotchAutoWidth=defaults.NotchAutoWidth;s.CapsuleAutoWidth=defaults.CapsuleAutoWidth;s.MonitorTemperatures=defaults.MonitorTemperatures;s.MonitorStorage=defaults.MonitorStorage;s.MonitorPower=defaults.MonitorPower;break;
+                case MonitorSettingsPage:s.MonitorPalette=defaults.MonitorPalette;s.MonitorCustomColors=defaults.MonitorCustomColors;s.CompactWarningColor=null;s.CompactCriticalColor=null;s.CompactSmoothing=defaults.CompactSmoothing;s.MonitorInterval=defaults.MonitorInterval;s.MonitorProcesses=defaults.MonitorProcesses;s.MonitorSort=defaults.MonitorSort;s.MonitorMain=defaults.MonitorMain;
+                    s.CompactMonitor=defaults.CompactMonitor;s.CompactMonitorItems=defaults.CompactMonitorItems;s.CompactReadings=defaults.CompactReadings;s.FanMaximumRpm=defaults.FanMaximumRpm;s.MonitorFans=defaults.MonitorFans;s.NotchAutoWidth=defaults.NotchAutoWidth;s.CapsuleAutoWidth=defaults.CapsuleAutoWidth;s.MonitorTemperatures=defaults.MonitorTemperatures;s.MonitorStorage=defaults.MonitorStorage;s.MonitorPower=defaults.MonitorPower;
+                    s.MonitorTrafficPeriod = defaults.MonitorTrafficPeriod; s.CoreDisplay = defaults.CoreDisplay; s.CoreMatrixColumns = defaults.CoreMatrixColumns;
+                    s.MonitorShowFree = defaults.MonitorShowFree; s.ExpandedTable = null; s.ExpandedCustomCards = false;
+                    s.ExpandedGridTiles = null; s.ExpandedCardOrder = []; break;
                 // The current theme's application colors go back to its own; the other themes keep what was saved for them.
                 case 3:{var previous=s.Apps;s.QuotaAlerts=defaults.QuotaAlerts;s.IncludeWsl=defaults.IncludeWsl;s.AiActivityEnabled=defaults.AiActivityEnabled;s.AiStatusAnimations=defaults.AiStatusAnimations;s.AiHideTaskTitles=defaults.AiHideTaskTitles;s.AiRetentionMinutes=defaults.AiRetentionMinutes;s.Apps=defaults.Apps;PanelThemes.CarryAppChoices(s,previous);break;}
                 case 5:s.EqualizerAlways=defaults.EqualizerAlways;s.EqualizerBars=defaults.EqualizerBars;s.EqualizerMode=defaults.EqualizerMode;s.EqualizerColor=defaults.EqualizerColor;s.EqualizerCustomColor=defaults.EqualizerCustomColor;
@@ -1092,11 +1118,39 @@ public sealed partial class SettingsWindow : Window
             if (rows.Children[i] is Border border) border.BorderThickness = new Thickness(0, i == 0 ? 0 : 1, 0, 0);
     }
 
+    private void ChangeDataLocation()
+    {
+        var data = LocalDataFolder.Current;
+        try
+        {
+            if (data.Pending is not null) data.Schedule(null);
+            else
+            {
+                var choose = new OpenFolderDialog { Title = Loc.T("选择本机空文件夹", "Choose an empty local folder"), Multiselect = false };
+                if (choose.ShowDialog(this) != true) return;
+                if (!Confirm(Loc.T("迁移数据", "Move data"),
+                    Loc.T("下次启动时将设置、缓存及本地凭据复制到以下目录。原文件保留，请选择只有自己能访问的文件夹。", "On next launch, copy settings, caches and local credentials here. The originals will remain. Use a private folder.") +
+                    Environment.NewLine + choose.FolderName, Loc.T("安排迁移", "Schedule move"), danger: false)) return;
+                data.Schedule(choose.FolderName);
+            }
+            ShowPage(7);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            SaveStatus(ex.Message, true);
+        }
+    }
+
     private void About()
     {
         var description=TextLine(Loc.T("Windows 顶部悬浮面板。", "A floating panel at the top of the Windows screen."),13,TextSecondary);description.Margin=new Thickness(0,0,0,30);_content.Children.Add(description);
         SectionTitle(Loc.T("软件更新", "Software update"));
         _aboutUpdateView = CreateUpdateView(true); Group(_aboutUpdateView.Root);
+        SectionTitle(Loc.T("本地数据", "Local data"));
+        var pending = LocalDataFolder.Current.Pending;
+        var location = TextLine(_app.Store.DirectoryPath + (pending is null ? "" : Environment.NewLine + Loc.T("下次启动迁往 ", "Move on next launch to ") + pending), 12, TextSecondary);
+        location.TextWrapping = TextWrapping.Wrap;
+        Group(Row(Loc.T("数据目录", "Data folder"), ActionButton(pending is null ? Loc.T("迁移数据…", "Move data…") : Loc.T("取消迁移", "Cancel move"), ChangeDataLocation), location));
         SectionTitle(Loc.T("项目信息", "Project"));
         // What's new sits beside the version number, where someone looking for this version's changes looks first.
         var version = new StackPanel { Orientation = Orientation.Horizontal };

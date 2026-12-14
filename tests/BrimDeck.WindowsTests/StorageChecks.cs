@@ -72,7 +72,7 @@ static class StorageChecks
         check("Storage: background capacity discovery completes", reader.Pending.Wait(TimeSpan.FromSeconds(30)));
         var drives = reader.Listed;
         check("Storage: all listed volumes have usable capacity", drives.Count > 0 && drives.SelectMany(d => d.Volumes).All(v => v.Total > 0 && v.Free <= v.Total));
-        check("Storage: volume count matches discovered drives", reader.Count == Storage.VolumeCount(drives));
+        check("Storage: physical drive count matches discovered drives", reader.Count == drives.Count);
         check("Storage: capacity-only discovery requests no temperatures", drives.All(d => d.Temperature is null));
         foreach (var letter in expectedUsb)
             check($"Storage: USB volume {letter} is included", Storage.Find(drives, letter) is { Drive.External: true });

@@ -61,8 +61,18 @@ public sealed record AiWalletDay(double Timestamp, string Label, bool Today, dou
 public sealed record AiWalletBudget(string Kind, string Label, double Fraction, string PaceText, string Whole,
     string Cents, string Countdown, string ResetText, string Help, string SpentText);
 
+public enum ActivityFilter { All, Waiting, Running, Completed, Idle }
+
 public static class AiActivity
 {
+    public static ActivityFilter State(AiTaskRow row) => row.Attention is not null || row.Phase is "waitingForInput" or "waiting"
+        ? ActivityFilter.Waiting : row.Phase switch
+        {
+            "running" => ActivityFilter.Running,
+            "completed" or "interrupted" => ActivityFilter.Completed,
+            _ => row.Failed ? ActivityFilter.Completed : ActivityFilter.Idle
+        };
+
     public static readonly string[] Providers = ["codex", "claude", "deepseek"];
     public static string Name(string provider) => provider switch { "codex" => "Codex", "claude" => "Claude", "deepseek" => "DeepSeek", _ => provider };
     public static int Unread(AiActivitySnapshot value) => value.Presentation?.Rows.Count(row => row.Unread) ?? 0;

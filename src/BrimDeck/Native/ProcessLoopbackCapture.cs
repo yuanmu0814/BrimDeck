@@ -14,16 +14,25 @@ internal sealed class ProcessLoopbackCapture : IDisposable
 {
     private const string ProcessLoopbackDevice = "VAD\\Process_Loopback";
     private static readonly Guid AudioClientId = new("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
-    private static readonly WaveFormat Format = new(44100, 16, 2);
+    private static readonly WaveFormat Format = new(44100, 16, 1);
     private readonly AudioClient _client;
     private readonly AudioCaptureClient _capture;
     private float[] _buffer = new float[4096];
-    private short[] _pcm = new short[4096];
     private double _analysed = double.NegativeInfinity;
-    public const double AnalysisInterval = 1 / 30d;
+    public const double AnalysisInterval = 1 / 15d;
     public AutoResetEvent Ready { get; } = new(false);
     public EqualizerSignal Signal { get; } = new(Format.SampleRate);
     public uint ProcessId { get; }
+    public double StartedAt { get; } = AudioLevelMeter.Now;
+    // When a sample last stood above silence (AudioLevelMeter.Now); read on the UI thread too (Heard).
+    private double _lastSound = double.NegativeInfinity;
+    private int _silentFrames;
+    private bool _settledSilent;
+    public double LastSound => Volatile.Read(ref _lastSound);
+    // Whether anything has been heard since the capture started; until then the session peaks drive the bars (AudioLevelMeter).
+    public bool Heard => LastSound > double.NegativeInfinity;
+    // True once a full analysis window of silence has been pushed and nothing has been heard for half a second.
+    public bool IsSilent(double now) => Volatile.Read(ref _silentFrames) >= EqualizerSignal.WindowSize && now - Math.Max(StartedAt, LastSound) > .5;
 
     private ProcessLoopbackCapture(uint processId, AudioClient client)
     {
@@ -56,7 +65,7 @@ internal sealed class ProcessLoopbackCapture : IDisposable
             client = new AudioClient(audio);
             return new ProcessLoopbackCapture(processId, client);
         }
-        catch (Exception ex) when (ex is COMException or InvalidCastException or DllNotFoundException or EntryPointNotFoundException or ArgumentException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             client?.Dispose();
             return null;
@@ -76,26 +85,69 @@ internal sealed class ProcessLoopbackCapture : IDisposable
             for (int frames = _capture.GetNextPacketSize(); frames > 0; frames = _capture.GetNextPacketSize())
             {
                 IntPtr data = _capture.GetBuffer(out frames, out var flags);
+                // No packet after all (AUDCLNT_S_BUFFER_EMPTY): the frame count is 0 and no data pointer is given, and a packet
+                // of that size needs no release. Copying from it threw on the meter's thread, which ended BrimDeck.
+                if (frames <= 0) break;
                 int count = frames * Format.Channels;
-                if (_buffer.Length < count) { _buffer = new float[count]; _pcm = new short[count]; }
-                if ((flags & AudioClientBufferFlags.Silent) != 0) Array.Clear(_buffer, 0, count);
-                else
+                bool silentPacket = (flags & AudioClientBufferFlags.Silent) != 0 || data == IntPtr.Zero;
+                bool audible = false;
+                if (silentPacket)
                 {
-                    // One block copy per packet instead of a marshalled read per sample.
-                    Marshal.Copy(data, _pcm, 0, count);
-                    for (int i = 0; i < count; i++) _buffer[i] = _pcm[i] / 32768f;
+                    _capture.ReleaseBuffer(frames);
+                    if (_silentFrames >= EqualizerSignal.WindowSize) continue;
+                    _silentFrames = Math.Min(EqualizerSignal.WindowSize, _silentFrames + frames);
+                    if (_buffer.Length < count) _buffer = new float[count];
+                    Array.Clear(_buffer, 0, count);
+                    Signal.Push(_buffer.AsSpan(0, count), Format.Channels, now);
+                    _settledSilent = false;
+                    continue;
+                }
+                if (_buffer.Length < count) _buffer = new float[count];
+                // Single-pass direct read from WASAPI native PCM buffer into float samples (zero intermediate short[] copy).
+                unsafe
+                {
+                    short* src = (short*)data;
+                    const float inv = 1f / 32768f;
+                    for (int i = 0; i < count; i++)
+                    {
+                        float sample = src[i] * inv;
+                        _buffer[i] = sample;
+                        if (!audible && MathF.Abs(sample) > 1e-4f) audible = true;
+                    }
                 }
                 _capture.ReleaseBuffer(frames);
-                Signal.Push(_buffer.AsSpan(0, count), Format.Channels, now);
+                if (audible)
+                {
+                    _silentFrames = 0; _settledSilent = false;
+                    Volatile.Write(ref _lastSound, now);
+                    Signal.Push(_buffer.AsSpan(0, count), Format.Channels, now);
+                }
+                else
+                {
+                    if (_silentFrames >= EqualizerSignal.WindowSize) continue;
+                    _silentFrames = Math.Min(EqualizerSignal.WindowSize, _silentFrames + frames);
+                    Signal.Push(_buffer.AsSpan(0, count), Format.Channels, now);
+                    _settledSilent = false;
+                }
             }
             // The bars move 30 times a second (MainWindow.TickMusic) and read the analyses in between, so 30 analyses serve them.
             // Packets arrive about every 10 ms and are drained as each arrives (AudioLevelMeter): the stream keeps only a few
             // tens of ms whatever buffer is asked for, and draining once per analysis lost about 2 % of the audio unflagged. An
             // analysis is due a few ms early, so it lands every third packet rather than every fourth.
-            if (now - _analysed >= AnalysisInterval - .005) { _analysed = now; Signal.Advance(now); }
+            if (now - _analysed >= AnalysisInterval - .005)
+            {
+                _analysed = now;
+                if (_silentFrames >= EqualizerSignal.WindowSize && now - Math.Max(StartedAt, LastSound) > 2.5)
+                {
+                    if (!_settledSilent) { _settledSilent = true; Signal.Advance(now); }
+                }
+                else Signal.Advance(now);
+            }
             return true;
         }
-        catch (COMException) { return false; }
+        // Whatever goes wrong with the stream, the caller stops this capture and looks for the audio again; nothing thrown here
+        // may leave the meter's thread, where it would end the process.
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
     }
 
     public void Dispose()

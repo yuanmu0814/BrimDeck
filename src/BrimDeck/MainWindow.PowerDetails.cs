@@ -32,13 +32,13 @@ public partial class MainWindow
 
     private void RenderPowerDetails()
     {
-        string key = string.Join('|', PanelTheme.Generation, Loc.Language, Settings.MonitorPalette, Settings.MonitorCustomColors.Key,
+        string key = string.Join('|', Look.Generation, Loc.Language, Settings.MonitorPalette, Settings.MonitorCustomColors.Key,
             Settings.MonitorTemperatures, Settings.MonitorFans);
         if (_powerDetail is null || key != _powerDetailKey)
         {
             _powerDetail?.SetActive(false);
             _powerDetailKey = key;
-            _powerDetail = new PowerDetailView(MonitorThemeColors.For(Settings), ClosePowerDetails, Settings.MonitorTemperatures, Settings.MonitorFans);
+            _powerDetail = new PowerDetailView(MonitorThemeColors.For(Settings, Look), ClosePowerDetails, Settings.MonitorTemperatures, Settings.MonitorFans);
             _powerDetail.BackButton.Style = (Style)FindResource("PanelSourceButton");
             _powerDetailScroll = new ScrollViewer
             {

@@ -29,6 +29,10 @@ public sealed class DshSessions
         public int Errors;
     }
     private readonly Dictionary<string, CacheItem> _cache = new(StringComparer.OrdinalIgnoreCase);
+    // The merged entries of the latest read, kept while no file changed and the start date stayed, as LogReader keeps its own:
+    // most refreshes find nothing new.
+    // Next is the earliest record left out for being in the future, which joins once its time has come.
+    private (DateTimeOffset Start, DateTimeOffset? Next, List<TokenEntry> Entries)? _merged;
     // A line longer than this (a huge tool result) is dropped and counted as unreadable instead of growing the buffer without
     // end, as LogReader does (C03).
     private readonly int _maxLine;
@@ -41,7 +45,7 @@ public sealed class DshSessions
     {
         var root = Folder(home);
         snapshot.UsageAvailable = Directory.Exists(root);
-        if (!snapshot.UsageAvailable) { _cache.Clear(); snapshot.UsageNote = Loc.T("未找到本机 DeepSeek Harness 会话记录。", "No local DeepSeek Harness session records were found."); return; }
+        if (!snapshot.UsageAvailable) { _cache.Clear(); _merged = null; snapshot.UsageNote = Loc.T("未找到本机 DeepSeek Harness 会话记录。", "No local DeepSeek Harness session records were found."); return; }
         var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
         var current = Directory.EnumerateFiles(root, "session*.jsonl*", options)
             .Select(file => (File: file, Match: Generation.Match(Path.GetFileName(file)))).Where(f => f.Match.Success)
@@ -49,7 +53,7 @@ public sealed class DshSessions
             .Select(group => group.OrderByDescending(f => f.Match.Groups[1].Success ? int.Parse(f.Match.Groups[1].Value) : 0)
                 .ThenByDescending(f => File.GetLastWriteTimeUtc(f.File)).First().File);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var entries = new Dictionary<string, TokenEntry>();
+        bool changed = _merged is not { } kept || kept.Start != start || kept.Next <= now;
         int count = 0, errors = 0;
         foreach (var file in current)
         {
@@ -61,15 +65,25 @@ public sealed class DshSessions
                 if (!_cache.TryGetValue(file, out var cached) || start < cached.Cutoff || info.Length < cached.Length ||
                     info.Length == cached.Length && info.LastWriteTimeUtc != cached.Modified)
                     _cache[file] = cached = new CacheItem(start);
-                if (info.Length != cached.Length || info.LastWriteTimeUtc != cached.Modified) Parse(file, cached, info);
+                if (info.Length != cached.Length || info.LastWriteTimeUtc != cached.Modified) { changed = true; Parse(file, cached, info); }
                 count++; errors += cached.Errors;
-                foreach (var entry in cached.Entries)
-                    if (entry.Time >= start && entry.Time <= now && entry.Total > 0) entries.TryAdd(entry.Key, entry);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ZstdException) { errors++; _cache.Remove(file); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ZstdException) { errors++; changed |= _cache.Remove(file); }
         }
-        foreach (var gone in _cache.Keys.Where(file => !visited.Contains(file)).ToList()) _cache.Remove(gone);
-        snapshot.Entries = entries.Values.OrderBy(e => e.Time).ToList();
+        foreach (var gone in _cache.Keys.Where(file => !visited.Contains(file)).ToList()) { _cache.Remove(gone); changed = true; }
+        if (changed || _merged is null)
+        {
+            var entries = new Dictionary<string, TokenEntry>();
+            DateTimeOffset? next = null;
+            foreach (var cached in _cache.Values)
+                foreach (var entry in cached.Entries)
+                {
+                    if (entry.Time > now && entry.Total > 0 && (next is null || entry.Time < next)) next = entry.Time;
+                    if (entry.Time >= start && entry.Time <= now && entry.Total > 0) entries.TryAdd(entry.Key, entry);
+                }
+            _merged = (start, next, entries.Values.OrderBy(e => e.Time).ToList());
+        }
+        snapshot.Entries = _merged.Value.Entries;
         snapshot.UsageComplete = errors == 0;
         snapshot.UsageNote = Loc.T($"本机 DeepSeek Harness {start.LocalDateTime:yyyy-MM-dd} 起 · {count} 个会话 · {snapshot.Entries.Count} 次模型请求",
             $"Local DeepSeek Harness since {start.LocalDateTime:yyyy-MM-dd} · " + Loc.Count(count, "session", "sessions") + " · " + Loc.Count(snapshot.Entries.Count, "model request", "model requests"));

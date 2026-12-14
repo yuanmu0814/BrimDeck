@@ -22,13 +22,14 @@ public static class PowerText
 
     // Where the whole machine's figure comes from, the tooltip's last line: "电池放电（实测）", or the parts the estimate adds up and what
     // it leaves out: "CPU + GPU 估算，不含屏幕、硬盘、风扇等".
-    private static string Source(PowerSample power) => power.Source switch
+    private static string Source(PowerSample power)
     {
-        PowerSource.SystemMeter => Loc.T("整机功率计", "system meter") + Bracket(Loc.T("实测", "measured")),
-        PowerSource.Battery => Loc.T("电池放电", "battery discharge") + Bracket(Loc.T("实测", "measured")),
-        _ => string.Join(" + ", power.Parts.Select(part => part.Key switch { "cpu" => "CPU", "gpu" => "GPU", _ => Loc.T("内存", "memory") }).Distinct())
-            + Loc.T(" 估算，不含屏幕、硬盘、风扇等", " estimate; display, drives, fans and others not included")
-    };
+        if (power.Source == PowerSource.SystemMeter) return Loc.T("整机功率计", "system meter") + Bracket(Loc.T("实测", "measured"));
+        if (power.Source == PowerSource.Battery) return Loc.T("电池放电", "battery discharge") + Bracket(Loc.T("实测", "measured"));
+        string parts = string.Join(" + ", power.Parts.Select(part => part.Key switch { "cpu" => "CPU", "gpu" => "GPU", _ => Loc.T("内存", "memory") }).Distinct());
+        if (power.MissingCpuReason.Length > 0) return Loc.T($"整机估算仅计入 {parts}", $"System estimate includes only {parts}");
+        return parts + Loc.T(" 估算，不含屏幕、硬盘、风扇等", " estimate; display, drives, fans and others not included");
+    }
     // The power tooltip with no reading: a dash and the reason.
     public static string NoPower(string reason) => Line(Loc.T("整机功耗", "System power"), "—") + "\n" + Line(Loc.T("原因", "Reason"), reason);
 
@@ -43,7 +44,8 @@ public static class PowerText
     {
         if (!power.TryGet(out var sample)) return null;
         double? cpuNow = PowerResolver.PartWatts(sample, "cpu"), gpuNow = PowerResolver.PartWatts(sample, "gpu");
-        bool hasCpu = cpuNow is not null || cpu.Summary is not null, hasGpu = gpuNow is not null || gpu.Summary is not null || sample.Missing.Count > 0;
+        bool hasCpu = cpuNow is not null || cpu.Summary is not null || sample.MissingCpuReason.Length > 0;
+        bool hasGpu = gpuNow is not null || gpu.Summary is not null || sample.Missing.Count > 0;
         string Cell(double? watts) => watts is { } value ? Watts(value) : "—";
         List<string> Cells(double? all, double? processor, double? graphics)
         {
@@ -63,8 +65,9 @@ public static class PowerText
             rows.Add(new(Loc.T(span + "内均值", "Mean, " + span), Cells(whole.Average, cpu.Summary?.Average, gpu.Summary?.Average)));
         }
         // The whole machine is these parts added up only when it is the estimate and every part it adds is a column.
-        bool sum = sample.Source == PowerSource.Components && columns.Count > 1 && sample.Parts.All(part => part.Key is "cpu" or "gpu");
+        bool sum = sample.Source == PowerSource.Components && sample.MissingCpuReason.Length == 0 && columns.Count > 1 && sample.Parts.All(part => part.Key is "cpu" or "gpu");
         var notes = new List<string>();
+        if (sample.MissingCpuReason.Length > 0) notes.Add(Line("CPU", sample.MissingCpuReason));
         if (sample.Missing.Count > 0) notes.Add(Line(Loc.T("未读取", "Not read"), string.Join(Loc.T("、", ", "), sample.Missing)));
         notes.Add(Line(Loc.T("来源", "Source"), Source(sample)));
         return new PowerTable(columns, rows, sum, notes);

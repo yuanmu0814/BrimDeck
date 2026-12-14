@@ -23,7 +23,7 @@ public partial class App
 
     private void ApplyActivitySettings()
     {
-        bool wanted = Settings.AiActivityEnabled && (Settings.UsagePage || Settings.ShowsSummary(Settings.Style));
+        bool wanted = Settings.AiActivityEnabled && ShownSettings.Any(settings => settings.UsagePage || settings.ShowsSummary(settings.Style));
         string configuration = wanted ? $"{Loc.Language}|{Settings.AiHideTaskTitles}|{Settings.AiRetentionMinutes}" : "";
         if (configuration == _activityConfiguration) return;
         _activityConfiguration = configuration;

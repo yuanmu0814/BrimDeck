@@ -47,9 +47,9 @@ internal static class UI
     });
     public static string ColorFor(ProviderId id) => PanelTheme.DefaultAppColor(id);
     public static TextBlock Text(string text, double size = 13, string color = "#E6E8EF", FontWeight? weight = null)
-        => new() { Text = text, FontFamily = TextFont, FontSize = size, Foreground = Brush(color), FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.Wrap };
+        => new BrowserLabel() { Text = text, FontFamily = TextFont, FontSize = size, Foreground = Brush(color), FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.Wrap };
     public static TextBlock Line(string text, double size = 13, string color = "#E6E6E9", FontWeight? weight = null)
-        => new() { Text = text, FontFamily = TextFont, FontSize = size, Foreground = Brush(color), FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
+        => new BrowserLabel() { Text = text, FontFamily = TextFont, FontSize = size, Foreground = Brush(color), FontWeight = weight ?? FontWeights.Normal, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
     // Keep the font's natural line box so a parent can center it within a taller row or button.
     public static TextBlock Centered(string text, double size, string color, FontWeight? weight = null, FontFamily? font = null)
     {

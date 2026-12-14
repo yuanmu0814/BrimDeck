@@ -25,6 +25,15 @@ public static class MonitorFormat
         return value < 9.95 ? Decimal(value) : ((int)Math.Round(value)).ToString(CultureInfo.InvariantCulture);
     }
 
+    // A process's graphics use as Task Manager's GPU column (percent of its busiest engine), with its percent sign: one decimal
+    // below 10, whole from there, at most "100%"; "—" while it is not read.
+    public static string ProcessGpu(double? percent)
+    {
+        if (percent is not { } read) return "—";
+        double value = Math.Clamp(double.IsFinite(read) ? read : 0, 0, 100);
+        return (value < 9.95 ? Decimal(value) : ((int)Math.Round(value)).ToString(CultureInfo.InvariantCulture)) + "%";
+    }
+
     // Bytes per second as KB/s below 1 MB/s, then MB/s, then GB/s (decimal units, as Task Manager's network speeds).
     public static Quantity Rate(double bytesPerSecond)
     {
@@ -34,8 +43,25 @@ public static class MonitorFormat
         return new(((int)Math.Round(value / 1000)).ToString(CultureInfo.InvariantCulture), "KB/s");
     }
 
+    // Bytes moved, in three significant digits and decimal units: "512 B", "21.0 MB", "202 MB", "1.24 GB".
+    public static Quantity Total(double bytes)
+    {
+        double value = double.IsFinite(bytes) ? Math.Max(0, bytes) : 0;
+        static string Short(double v) => v < 9.995 ? v.ToString("0.00", CultureInfo.InvariantCulture)
+            : v < 99.95 ? Decimal(v) : ((int)Math.Round(v)).ToString(CultureInfo.InvariantCulture);
+        if (value >= 999_500_000_000) return new(Short(value / 1_000_000_000_000), "TB");
+        if (value >= 999_500_000) return new(Short(value / 1_000_000_000), "GB");
+        if (value >= 999_500) return new(Short(value / 1_000_000), "MB");
+        if (value >= 999.5) return new(Short(value / 1000), "KB");
+        return new(((int)Math.Round(value)).ToString(CultureInfo.InvariantCulture), "B");
+    }
+
+    // The same with a one-letter unit, for the collapsed row: "21.0M", "202M", "512B".
+    public static Quantity CompactTotal(double bytes) => Total(bytes) is var total ? new(total.Number, total.Unit[..1]) : default;
+
     // A rate in three significant digits and one letter, for the collapsed row: "5.12" K, "84.2" K, "512" K, "1.24" M, "120" M.
-    // Every figure is about as wide as the widest ("99.9M"), so a small rate leaves no wide gap after it.
+    // Every figure is about as wide as the widest ("99.9M"), so a small rate leaves no wide gap after it. Under half a kilobyte,
+    // "0" K: an idle drive or network reads 0K rather than "0.00K".
     public static Quantity CompactRate(double bytesPerSecond)
     {
         double value = double.IsFinite(bytesPerSecond) ? Math.Max(0, bytesPerSecond) : 0;

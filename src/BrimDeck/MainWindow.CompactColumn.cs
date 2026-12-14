@@ -55,9 +55,9 @@ public partial class MainWindow
         {
             var colors = MonitorThemeColors.Strip(Settings);
             _stripUnavailable = _stripAdmission.Hidden;
-            void Line(CompactReading reading, MonitorStrip.DriveParts drives = MonitorStrip.DriveParts.All)
+            void Line(CompactReading reading)
             {
-                var strip = new MonitorStrip([reading], colors, scale, true, _stripPresence, dpi, _stripUnavailable, _stripAdmission, drives);
+                var strip = new MonitorStrip([reading], colors, scale, true, _stripPresence, dpi, _stripUnavailable, _stripAdmission, Settings.CoreDisplay, Settings.MonitorShowFree, Settings.CoreMatrixColumns);
                 if (strip.PreferredWidth > 0) strips.Add(strip);
             }
             foreach (var reading in Settings.CompactReadings)
@@ -66,7 +66,7 @@ public partial class MainWindow
                 foreach (var letter in CompactSources.Of(reading))
                 {
                     var drive = reading.Copy(); drive.Sources = [letter];
-                    Line(drive, MonitorStrip.DriveParts.Letters);
+                    Line(drive);
                 }
             }
         }
@@ -176,7 +176,7 @@ public partial class MainWindow
     // Every strip of the collapsed readings takes the new reading: the row's one, or the column's (one per reading).
     private void UpdateCompactStrips(MonitorSnapshot? snapshot, bool motion)
     {
-        _compactStrip?.Update(snapshot, motion, (int)Settings.CompactSmoothing);
-        foreach (var strip in _columnStrips) if (!ReferenceEquals(strip, _compactStrip)) strip.Update(snapshot, motion, (int)Settings.CompactSmoothing);
+        _compactStrip?.Update(snapshot, motion);
+        foreach (var strip in _columnStrips) if (!ReferenceEquals(strip, _compactStrip)) strip.Update(snapshot, motion);
     }
 }

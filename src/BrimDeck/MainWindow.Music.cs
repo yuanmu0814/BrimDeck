@@ -88,7 +88,7 @@ public partial class MainWindow
     {
         _page = Settings.LastPage;
         _sourceMenuWatch = new(Dispatcher, TickSourceMenu) { Interval = TimeSpan.FromMilliseconds(40) };
-        _musicTick = new(Dispatcher, TickMusic) { Interval = TimeSpan.FromMilliseconds(33) };
+        _musicTick = new(Dispatcher, TickMusic) { Interval = TimeSpan.FromMilliseconds(250) };
         IsVisibleChanged += (_, _) => UpdateMusicTimer();
         _app.MediaChanged += MediaChanged;
         _app.Lyrics.AppleLyricsWritten += AppleLyricsWritten;
@@ -129,7 +129,7 @@ public partial class MainWindow
             // Start before resizing: the shrinking surface can immediately fire MouseLeave.
             _hover.Stop(); _leave.Stop(); _pageSwitchHold.Stop(); _pageSwitchHold.Start();
         }
-        if (remember) { Settings.LastPage = page; _app.QueueSave(); }
+        if (remember) { Settings.LastPage = page; _app.PanelSettingsEdited(this); }
         bool animate = changed && _expanded && !_preview && Soft.Enabled;
         var before = CurrentPage;
         var from = PageContent(before);
@@ -879,7 +879,7 @@ public partial class MainWindow
     private void SetKugouFullControl(bool on)
     {
         if (Settings.KugouFullControl == on) return;
-        var settings = Settings.Copy(); settings.KugouFullControl = on; _app.UpdateSettings(settings);
+        var settings = _app.Settings.Copy(); settings.KugouFullControl = on; _app.UpdateSettings(settings);
     }
     private async Task EnableNeteaseControl()
     {
@@ -1048,7 +1048,7 @@ public partial class MainWindow
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         // The system readings ask for the width of everything chosen, on whole device pixels; the whole ones that fit their region show.
         var strip = Settings.ShowsMonitor(EffectiveStyle) ? new MonitorStrip(Settings.CompactReadings, MonitorThemeColors.Strip(Settings), scale,
-            !(media && showCover) && !equalizer && ringCount == 0 && text.Length == 0 && clock is null, _stripPresence, dpi, _stripUnavailable = _stripAdmission.Hidden, _stripAdmission) : null;
+            !(media && showCover) && !equalizer && ringCount == 0 && text.Length == 0 && clock is null, _stripPresence, dpi, _stripUnavailable = _stripAdmission.Hidden, _stripAdmission, Settings.CoreDisplay, Settings.MonitorShowFree, Settings.CoreMatrixColumns) : null;
         _stripLayout = _stripAdmission.Layout;
         // Readings that do not fit scroll through a window of whole readings, as the rings do (CompactSpacing.Window).
         var layout = CompactMusicLayout.Calculate(contentWidth, scale, media, ringCount, text.Length > 0, clock?.ReservedWidth ?? 0, strip?.PreferredWidth ?? 0, equalizer, Settings.EqualizerBars, showCover); CurrentCompactLayout = layout;
@@ -1204,16 +1204,19 @@ public partial class MainWindow
     private void MusicGliding(bool gliding) => UpdateMusicTimer();
     // A display frame while the collapsed title glides (Motion): the bars move once at least a timer's interval has passed,
     // and the timer takes over again once the glide has let go.
-    private double _musicFrameAt;
+    private bool _musicFrames;
+    // Whether the bars' frames run at the open page's rate rather than the collapsed row's.
+    private bool _musicFramesPage;
+    private static readonly Func<MemoryPlan, int> PageBarsRate = static plan => plan.PageBarsFrames, RowBarsRate = static plan => plan.RowBarsFrames;
     private bool MusicFrame(double now)
     {
-        if (!TitleGliding || !_musicTick.Interval.Equals(TimeSpan.FromMilliseconds(33)))
-        {
-            UpdateMusicTimer();
-            return false;
-        }
-        if (now - _musicFrameAt >= .033 - .004) { _musicFrameAt = now; TickMusic(); }
-        return true;
+        if (_musicFrames) TickMusic();
+        return _musicFrames;
+    }
+    private void StopMusicTicks()
+    {
+        _musicTick.Stop();
+        if (_musicFrames) { _musicFrames = false; RowFrames.Stop(_musicTick); }
     }
     private void UpdateMusicTimer()
     {
@@ -1229,13 +1232,18 @@ public partial class MainWindow
         bool needed = IsVisible && !IsSuppressed && !DisplayPower.Off && (MusicAudioActive && (musicVisible || progressVisible) || animations && systemVisible || _trackNoticeUntil > DateTimeOffset.UtcNow);
         // Frame-rate ticks only drive visible equalizer bars; the line indicator's progress moves a pixel every few seconds.
         bool bars = animations && (MusicAudioActive && PlayerLevelsVisible || systemVisible);
-        _musicTick.Interval = TimeSpan.FromMilliseconds(bars ? 33 : 250);
-        // While the collapsed title glides, WPF draws a frame every refresh for it; the bars move on those frames (MusicFrame),
-        // so the timer's own frames, which fell between them, are not drawn as well.
-        bool frames = needed && bars && TitleGliding;
-        if (frames) { _musicTick.Stop(); Motion.Start(_compactEqualizer!, MusicFrame); }
-        else if (needed) { if (!_musicTick.IsEnabled) { _lastMusicTick = DateTimeOffset.UtcNow; _musicTick.Start(); } }
-        else _musicTick.Stop();
+        if (needed && bars)
+        {
+            _musicTick.Stop();
+            bool page = _expanded;
+            if (!_musicFrames || _musicFramesPage != page) { _musicFrames = true; _musicFramesPage = page; _lastMusicTick = DateTimeOffset.UtcNow; RowFrames.Start(_musicTick, MusicFrame, page ? PageBarsRate : RowBarsRate); }
+        }
+        else if (needed)
+        {
+            if (_musicFrames) { _musicFrames = false; RowFrames.Stop(_musicTick); }
+            if (!_musicTick.IsEnabled) { _lastMusicTick = DateTimeOffset.UtcNow; _musicTick.Start(); }
+        }
+        else StopMusicTicks();
         if (_expanded || EffectiveStyle != CompactStyle.Line || !Settings.MusicIndicatorProgress || _mediaTrack is not { HasTimeline: true, State: not MediaState.Stopped }) MusicIndicator.Visibility = Visibility.Collapsed;
     }
     // The open page: the current lyric scrolls only while a song plays, the panel is open on this page and animation is on. The title
@@ -1292,5 +1300,5 @@ public partial class MainWindow
         if (_trackNoticeUntil != default && now >= _trackNoticeUntil) { _trackNoticeUntil = default; RenderCompact(); }
         if ((now - _positionTick).TotalMilliseconds >= 250) { _positionTick = now; UpdateMusicPosition(); }
     }
-    private void DisposeMusic() { CloseSourceMenu(); _musicTick.Stop(); _lyricsRequest?.Cancel(); _app.MediaChanged -= MediaChanged; _app.Lyrics.AppleLyricsWritten -= AppleLyricsWritten; DisplayPower.Changed -= DisplayPowerChanged; _app.PresentMedia(this, false, false); }
+    private void DisposeMusic() { CloseSourceMenu(); StopMusicTicks(); _lyricsRequest?.Cancel(); _app.MediaChanged -= MediaChanged; _app.Lyrics.AppleLyricsWritten -= AppleLyricsWritten; DisplayPower.Changed -= DisplayPowerChanged; _app.PresentMedia(this, false, false); }
 }

@@ -34,7 +34,7 @@ public sealed partial class SettingsWindow
         SectionTitle(Loc.T("位置与大小", "Position and size"));
         Group([.. new[] { HotkeyKind.Move, HotkeyKind.Resize }.Select(HotkeyRow)]);
         SectionTitle(Loc.T("其他", "Other"));
-        Group([.. new[] { HotkeyKind.ClickThrough, HotkeyKind.OpenSettings, HotkeyKind.Refresh }.Select(HotkeyRow)]);
+        Group([.. new[] { HotkeyKind.ClickThrough, HotkeyKind.OpenSettings, HotkeyKind.Refresh, HotkeyKind.NextProfile, HotkeyKind.Trim }.Select(HotkeyRow)]);
     }
 
     private static string HotkeyTitle(HotkeyKind kind) => kind switch
@@ -45,6 +45,8 @@ public sealed partial class SettingsWindow
         HotkeyKind.Move => Loc.T("移动刘海、胶囊或指示条", "Move notch, capsule or bar"),
         HotkeyKind.ClickThrough => Loc.T("开启/关闭鼠标穿透", "Mouse pass-through on/off"),
         HotkeyKind.OpenSettings => Loc.T("打开/关闭设置", "Open/close settings"),
+        HotkeyKind.NextProfile => Loc.T("切换到下一套配置", "Next profile"),
+        HotkeyKind.Trim => Loc.T("回收 BrimDeck 内存", "Free BrimDeck memory"),
         HotkeyKind.Refresh => Loc.T("立即同步用量", "Sync usage now"),
         _ => Loc.T($"展开/收起第 {PagePlace(kind) + 1} 个页面", $"Expand/collapse page {PagePlace(kind) + 1}")
     };
@@ -57,6 +59,8 @@ public sealed partial class SettingsWindow
         HotkeyKind.Move => Loc.T("刘海和指示条沿屏幕边缘移动，胶囊可以上下左右移动。", "The notch and the bar move along their screen edge, the capsule in any direction."),
         HotkeyKind.ClickThrough => Loc.T("开启或关闭鼠标穿透模式。", "Turns mouse pass-through on or off."),
         HotkeyKind.OpenSettings => Loc.T("打开设置窗口，再按一次关闭。", "Opens the settings window; press again to close it."),
+        HotkeyKind.NextProfile => Loc.T("切换到下一套配置", "Next profile"),
+        HotkeyKind.Trim => Loc.T("回收 BrimDeck 内存", "Free BrimDeck memory"),
         HotkeyKind.Refresh => Loc.T("立即读取一次 AI 用量与模型消耗。", "Reads AI usage and model consumption once, now."),
         _ => null
     };

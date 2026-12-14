@@ -7,7 +7,8 @@ namespace BrimDeck.Native;
 
 // Local drives for the system monitor (Storage): fixed and removable volumes with letters, their size and free space from the file
 // system, the physical drive it lies on from the volume's disk extents, and what Windows says of that drive (model, bus,
-// removable media). Optionally each internal solid-state drive's and USB disk's temperature through the storage stack. Each
+// removable media). Optionally each solid-state drive's own temperature through the storage stack's temperature property, or an
+// NVMe drive's health log where that gives none. Each
 // volume and drive is opened without read or write access, which a normal user may do; nothing here needs administrator rights.
 // Asking a drive for its temperature sends it a command (a few to over a hundred milliseconds, and it leaves its deepest power
 // state), and listing the volumes can wait on a slow drive, so everything is read on the thread pool: the volumes every 10
@@ -35,7 +36,8 @@ internal sealed class StorageReader
     private volatile Task _reading = Task.CompletedTask;
     private int _usbGeneration = -1;
 
-    // Whether any local drive with a lettered volume was found, and how many such volumes; whether any drive gave a temperature.
+    // Whether any internal drive with a lettered volume was found, and how many such drives (the page's storage block has a line for
+    // each); whether any drive gave a temperature.
     public SensorState Drives => _drives;
     public int Count => _count;
     public SensorState Temperatures => _temperatures;
@@ -52,7 +54,7 @@ internal sealed class StorageReader
         _reading = Task.Run(() =>
         {
             try { Read(temperatures, Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency, generation); }
-            catch (Exception ex) when (ex is not OutOfMemoryException) { Debug.WriteLine(ex); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { MonitorLog.Note("storage", ex); }
             finally { if (Volatile.Read(ref _generation) == generation) Volatile.Write(ref _running, 0); }
         });
     }
@@ -61,12 +63,14 @@ internal sealed class StorageReader
     // from the next tick.
     public IReadOnlyList<StorageDrive> Sample(double now, bool temperatures)
     {
-        // Temperatures asked for after the drives were read without them are read at once rather than at the next reading.
-        if (now - _readAt >= Every || temperatures && (_temperatures == SensorState.Unknown && _drives != SensorState.Unknown || _usbGeneration != UsbTemperatureAccess.Generation))
+        // Temperatures asked for after the drives were read without them (never yet, or not for longer than they are shown) are read at
+        // once rather than at the next reading, up to ten seconds later: the page opened while the collapsed row kept the drives read.
+        bool fresh = now - BitConverter.Int64BitsToDouble(Interlocked.Read(ref _heatedAt)) <= 2 * TemperatureEvery;
+        if (now - _readAt >= Every || temperatures && _drives != SensorState.Unknown && (_usbGeneration != UsbTemperatureAccess.Generation || _temperatures == SensorState.Unknown || !fresh && Volatile.Read(ref _running) == 0))
         {
             _readAt = now; Start(temperatures);
         }
-        return temperatures && now - BitConverter.Int64BitsToDouble(Interlocked.Read(ref _heatedAt)) <= 2 * TemperatureEvery ? _heated : _plain;
+        return temperatures && fresh ? _heated : _plain;
     }
 
     // A reading stuck on a drive's temperature: the next may start.
@@ -118,8 +122,8 @@ internal sealed class StorageReader
                     try
                     {
                         // Given up on, the next reading starts without waiting for this one, and skips the drive.
-                        var heat = SensorGuard.Ask(guarded, () => Temperature(device, query, output, disk.Model)
-                            ?? (disk.Bus == Core.Storage.BusUsb ? UsbDiskTemperature.Read(number, disk.Model) ?? UsbTemperatureAccess.Read(number, disk.Model) : null), () => GiveUp(generation));
+                        var heat = SensorGuard.Ask(guarded, () => Temperature(device, query, output, disk)
+                        ?? (disk.Bus == Core.Storage.BusUsb ? UsbDiskTemperature.Read(number, disk.Model) ?? UsbTemperatureAccess.Read(number, disk.Model) : null), () => GiveUp(generation));
                         if (heat is not null) known[number] = heat with { Number = number };
                     }
                     finally { CloseHandle(device); }
@@ -136,8 +140,8 @@ internal sealed class StorageReader
         var plain = Core.Storage.Group(described, disks, solid: solid);
         _plain = plain;
         _heated = Core.Storage.Group(described, disks, _known, solid);
-        _count = Core.Storage.VolumeCount(plain);
-        _drives = plain.Count > 0 ? SensorState.Found : SensorState.None;
+        _count = plain.Count;
+        if (plain.Count > 0) _drives = SensorState.Found; else if (_drives == SensorState.Unknown) _drives = SensorState.None;
     }
 
     // Every ready fixed/removable volume with a letter, with the drive it lies on (null when its extents span drives), each volume
@@ -168,7 +172,7 @@ internal sealed class StorageReader
                     var volume = new StorageVolume(letter, label, (ulong)Math.Max(0, drive.TotalSize), (ulong)Math.Max(0, drive.TotalFreeSpace)) { Removable = removable };
                     volumes.Add((volume, placed.Readable ? placed.Disk : null));
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Debug.WriteLine(ex); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { MonitorLog.Note("storage", ex); }
             }
         }
         finally { Marshal.FreeHGlobal(extents); }
@@ -223,11 +227,41 @@ internal sealed class StorageReader
         Property(device, query, output, SeekPenaltyProperty, out int length) && length >= 9 && Marshal.ReadByte(output, 8) == 0;
 
     // STORAGE_TEMPERATURE_DATA_DESCRIPTOR: CriticalTemperature at 8, WarningTemperature at 10, InfoCount at 12, then the
-    // STORAGE_TEMPERATURE_INFO entries from 24, 16 bytes each, Temperature at 2. The first is the drive's own.
-    private static DiskTemperature? Temperature(IntPtr device, IntPtr query, IntPtr output, string model)
+    // STORAGE_TEMPERATURE_INFO entries from 24, 16 bytes each, Temperature at 2. The first is the drive's own. An NVMe drive whose
+    // temperature property gives none (a Kingston KC3000 answers it with an I/O device error) gives its temperature from its health
+    // log, without thresholds.
+    private static DiskTemperature? Temperature(IntPtr device, IntPtr query, IntPtr output, StorageDisk disk)
     {
-        if (!Property(device, query, output, TemperatureProperty, out int length) || length < 40 || Marshal.ReadInt16(output, 12) < 1) return null;
-        return Core.Temperatures.Disk(model.Length > 0 ? model : "Disk", Marshal.ReadInt16(output, 26), Marshal.ReadInt16(output, 10), Marshal.ReadInt16(output, 8));
+        string name = disk.Model.Length > 0 ? disk.Model : "SSD";
+        if (Property(device, query, output, TemperatureProperty, out int length) && length >= 40 && Marshal.ReadInt16(output, 12) >= 1
+            && Core.Temperatures.Disk(name, Marshal.ReadInt16(output, 26), Marshal.ReadInt16(output, 10), Marshal.ReadInt16(output, 8)) is { } heat)
+            return heat;
+        return disk.Bus == Core.Storage.BusNvme && HealthLog(device, output) is { } celsius ? Core.Temperatures.Disk(name, celsius, double.NaN, double.NaN) : null;
+    }
+
+    // The device's protocol-specific property (StorageDeviceProtocolSpecificProperty), asked in the output buffer itself as Windows'
+    // own example asks it: a STORAGE_PROPERTY_QUERY whose parameters are a STORAGE_PROTOCOL_SPECIFIC_DATA from 8, for NVMe (3), a log
+    // page (2), the SMART / health information log (2), placed after the structure (40), 512 bytes. Its temperature, in °C.
+    private static double? HealthLog(IntPtr device, IntPtr output)
+    {
+        for (int i = 0; i < OutputSize; i += 4) Marshal.WriteInt32(output, i, 0);
+        Marshal.WriteInt32(output, 0, ProtocolProperty);
+        Marshal.WriteInt32(output, 8, 3); Marshal.WriteInt32(output, 12, 2); Marshal.WriteInt32(output, 16, 2);
+        Marshal.WriteInt32(output, 24, 40); Marshal.WriteInt32(output, 28, 512);
+        if (!DeviceIoControl(device, QueryProperty, output, OutputSize, output, OutputSize, out _, IntPtr.Zero)) return null;
+        var reply = new byte[OutputSize];
+        Marshal.Copy(output, reply, 0, OutputSize);
+        return Core.Storage.HealthLogCelsius(reply);
+    }
+
+    // A drive's temperature from its health log alone, for the checks.
+    internal static double? HealthLog(int number)
+    {
+        var device = Open($@"\\.\PhysicalDrive{number}");
+        if (device == InvalidHandle) return null;
+        var output = Marshal.AllocHGlobal(OutputSize);
+        try { return HealthLog(device, output); }
+        finally { Marshal.FreeHGlobal(output); CloseHandle(device); }
     }
 
     // STORAGE_PROPERTY_QUERY: PropertyId, QueryType (0, the standard query), one byte of parameters.
@@ -240,7 +274,7 @@ internal sealed class StorageReader
     private static IntPtr Open(string path) => CreateFileW(path, 0, ShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
 
     private const int QuerySize = 12, OutputSize = 1024, ExtentsSize = 8 + 24 * 32;
-    private const int DeviceProperty = 0, SeekPenaltyProperty = 7, TemperatureProperty = 52;
+    private const int DeviceProperty = 0, SeekPenaltyProperty = 7, ProtocolProperty = 50, TemperatureProperty = 52;
     private const uint QueryProperty = 0x2D1400, VolumeDiskExtents = 0x560000, ShareReadWrite = 3, OpenExisting = 3;
     private static readonly IntPtr InvalidHandle = new(-1);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]

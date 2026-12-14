@@ -54,6 +54,9 @@ public static partial class PanelThemes
         if (start.Clock is { } clock) text = FillClock(text, start, clock);
         // A theme with its own picker colors writes them out; the template has the line commented out.
         if (start.HasOwnSwatches) text = Regex.Replace(text, @"// ""swatches"": \[[^\]]*\]", "\"swatches\": " + ColorList(start.Swatches));
+        // The motion, when it is not what the new file's base gives anyway (a custom theme's copy is based on dark).
+        string written = baseId is { Length: > 0 } && IsBuiltIn(baseId) ? baseId : Dark;
+        if (start.Motion != Resolve(BuiltIn(written)!).Motion) text = Regex.Replace(text, @"// ""motion"": \{[^}]*\}", MotionJson(start.Motion));
         var effects = start.Effects;
         text = Regex.Replace(text, @"""surfaceGradient"": \[\]", "\"surfaceGradient\": " + ColorList(effects.SurfaceGradient));
         text = Regex.Replace(text, @"""rimGradient"": \[\]", "\"rimGradient\": " + ColorList(effects.RimGradient));
@@ -63,33 +66,51 @@ public static partial class PanelThemes
         // The motifs follow the last numeric effect.
         if (effects.Decor is { } decor)
             text = new Regex(@"(""texture"": [0-9.]+)(,?)").Replace(text, match => match.Groups[1].Value + ", \"decor\": " + DecorJson(decor) + match.Groups[2].Value, 1);
-        // A theme with a night look keeps it, and its hours, after everything the template lists (start is its day look).
-        return source?.Night is { } night ? AppendNight(text, night, source.Daylight) : text;
+        // A theme with a night look keeps it, its dusk look and its hours, after everything the template lists (start is its day look).
+        return source?.Night is { } night ? AppendNight(text, night, source.Dusk, source.Daylight) : text;
     }
 
-    // The night look as the theme file writes it: only what it sets, as "daylight" and "night" members at the end of the file.
-    private static string AppendNight(string text, PanelThemeFile night, PanelThemeDaylight? daylight)
+    // The night and dusk looks as the theme file writes them: only what they set, as "daylight", "night" and "dusk" members at the
+    // end of the file. The daylight member keeps a mode and a dusk length only when the source names them.
+    private static string AppendNight(string text, PanelThemeFile night, PanelThemeFile? dusk, PanelThemeDaylight? daylight)
     {
-        var layer = new PanelThemeFile { Colors = night.Colors, Apps = night.Apps, Effects = night.Effects, Clock = night.Clock };
-        if (JsonSerializer.SerializeToNode(layer, Json) is not JsonObject json) return text;
-        // Only what the layer sets: no format, empty strings (an id, a name, an unset clock style) or names made for display.
-        json.Remove("formatVersion");
-        static void Trim(JsonNode? node)
+        static string? Layer(PanelThemeFile look)
         {
-            if (node is JsonArray array) { foreach (var item in array) Trim(item); return; }
-            if (node is not JsonObject members) return;
-            foreach (var key in members.Where(pair => pair.Key == "displayName" || pair.Value is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var text) && text.Length == 0)
-                .Select(pair => pair.Key).ToList()) members.Remove(key);
-            foreach (var (_, value) in members) Trim(value);
+            var layer = new PanelThemeFile { Colors = look.Colors, Apps = look.Apps, Effects = look.Effects, Clock = look.Clock, Motion = look.Motion };
+            if (JsonSerializer.SerializeToNode(layer, Json) is not JsonObject json) return null;
+            // Only what the layer sets: no format, empty strings (an id, a name, an unset clock style) or names made for display.
+            json.Remove("formatVersion");
+            static void Trim(JsonNode? node)
+            {
+                if (node is JsonArray array) { foreach (var item in array) Trim(item); return; }
+                if (node is not JsonObject members) return;
+                foreach (var key in members.Where(pair => pair.Key == "displayName" || pair.Value is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var text) && text.Length == 0)
+                    .Select(pair => pair.Key).ToList()) members.Remove(key);
+                foreach (var (_, value) in members) Trim(value);
+            }
+            Trim(json);
+            return json.ToJsonString(Json).ReplaceLineEndings("\n  ");
         }
-        Trim(json);
-        static string Indent(string member) => member.ReplaceLineEndings("\n  ");
+        if (Layer(night) is not { } nightJson) return text;
         var members = new List<string>();
-        if (daylight is { } hours) members.Add($"\"daylight\": {{ \"day\": {Quote(hours.Day)}, \"night\": {Quote(hours.Night)} }}");
-        members.Add("\"night\": " + Indent(json.ToJsonString(Json)));
+        if (daylight is { } hours)
+        {
+            var fields = new List<string>();
+            if (hours.Mode.Length > 0) fields.Add($"\"mode\": {Quote(hours.Mode)}");
+            fields.Add($"\"day\": {Quote(hours.Day)}");
+            fields.Add($"\"night\": {Quote(hours.Night)}");
+            if (hours.DuskMinutes is { } minutes) fields.Add($"\"duskMinutes\": {minutes.ToString(CultureInfo.InvariantCulture)}");
+            members.Add($"\"daylight\": {{ {string.Join(", ", fields)} }}");
+        }
+        members.Add("\"night\": " + nightJson);
+        if (dusk is not null && Layer(dusk) is { } duskJson) members.Add("\"dusk\": " + duskJson);
         int end = text.LastIndexOf('}');
         return end < 0 ? text : text[..end].TrimEnd() + ",\n  " + string.Join(",\n  ", members) + "\n}\n";
     }
+
+    // On one line, where the template has it commented out.
+    private static string MotionJson(ThemeMotion m) => FormattableString.Invariant(
+        $"\"motion\": {{ \"hover\": {Quote(m.Hover.ToString().ToLowerInvariant())}, \"hoverStrength\": {m.HoverStrength:R}, \"pace\": {m.Pace:R}, \"color\": {Quote(m.Color)}, \"secondary\": {Quote(m.Secondary)} }}");
 
     private static string DecorJson(PanelDecor decor)
     {

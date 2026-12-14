@@ -10,6 +10,7 @@ public partial class MainWindow
 {
     private bool _aiTasksPage;
     private string? _aiProvider;
+    private ActivityFilter _aiFilter;
     private TextBlock? _aiTabCount;
     private TextBlock? _aiSummary;
     private FrameworkElement? _activityBadge;
@@ -96,7 +97,7 @@ public partial class MainWindow
         var clear = ActivityButton(ContentCanvas.Width < 480 ? "✓" : Loc.T("全部已读", "Mark all read"), _app.ActivityActionMessage ?? Loc.T("将已完成的任务标记为已读", "Mark completed tasks as read"), async () => await _app.ActivityCommandAsync("markAllRead", new { snapshotSequence = _app.Activity.Sequence }));
         clear.IsEnabled = AiActivity.Unread(_app.Activity) > 0;
         DockPanel.SetDock(clear, System.Windows.Controls.Dock.Right); header.Children.Add(clear);
-        var providers = new StackPanel { Orientation = Orientation.Horizontal };
+        var providers = new WrapPanel { Orientation = Orientation.Horizontal };
         void Filter(string? provider, string label)
         {
             var button = ActivityButton(label, label, () => { _aiProvider = provider; _aiScroll = null; _aiScrollOffset = 0; RenderUsage(); });
@@ -109,15 +110,38 @@ public partial class MainWindow
             int count = _app.Activity.Presentation?.Rows.Count(row => row.Provider == provider) ?? 0;
             Filter(provider, AiActivity.Name(provider) + (count > 0 ? $" {count}" : ""));
         }
-        header.Children.Add(providers); root.Children.Add(header);
-        var rows = new StackPanel();
         var projected = _app.Activity.Presentation?.Rows ?? [];
-        foreach (var row in projected.Where(row => _aiProvider is null || row.Provider == _aiProvider)) rows.Children.Add(ActivityRow(row));
-        if ((_aiProvider is null || _aiProvider == "deepseek") && _app.Activity.Wallet is { } wallet && (wallet.Today > 0 || wallet.Solo?.Week?.Days.Any(day => day.WithinFraction > 0 || day.OverFraction > 0) == true))
+        var selected = projected.Where(row => _aiProvider is null || row.Provider == _aiProvider).ToList();
+        var filters = new WrapPanel { Orientation = Orientation.Horizontal };
+        void StateButton(ActivityFilter state, string name)
+        {
+            int count = state == ActivityFilter.All ? selected.Count : selected.Count(row => AiActivity.State(row) == state);
+            var button = ActivityButton(name + (count == 0 ? "" : $" {count}"), name, () =>
+            {
+                _aiFilter = state; _aiScroll = null; _aiScrollOffset = 0; RenderUsage();
+            });
+            AutomationProperties.SetAutomationId(button, "task-filter-" + state);
+            button.Tag = state == _aiFilter ? "Selected" : null;
+            button.Margin = new Thickness(0, 0, 3, 0);
+            filters.Children.Add(button);
+        }
+        StateButton(ActivityFilter.All, Loc.T("全部状态", "All states"));
+        StateButton(ActivityFilter.Waiting, Loc.T("待处理", "Waiting"));
+        StateButton(ActivityFilter.Running, Loc.T("运行中", "Running"));
+        StateButton(ActivityFilter.Completed, Loc.T("已完成", "Done"));
+        StateButton(ActivityFilter.Idle, Loc.T("空闲", "Idle"));
+        var groups = new WrapPanel { Orientation = Orientation.Horizontal };
+        providers.Margin = new Thickness(0, 0, 10, 0);
+        groups.Children.Add(providers); groups.Children.Add(filters);
+        header.LastChildFill = true; header.Children.Add(groups); root.Children.Add(header);
+        var rows = new StackPanel();
+        foreach (var row in selected.Where(row => _aiFilter == ActivityFilter.All || AiActivity.State(row) == _aiFilter))
+            rows.Children.Add(ActivityRow(row));
+        if (_aiFilter == ActivityFilter.All && (_aiProvider is null || _aiProvider == "deepseek") && _app.Activity.Wallet is { } wallet && (wallet.Today > 0 || wallet.Solo?.Week?.Days.Any(day => day.WithinFraction > 0 || day.OverFraction > 0) == true))
             rows.Children.Add(ActivityWallet(wallet));
         if (rows.Children.Count == 0)
         {
-            string title = _app.ActivityState switch
+            string title = projected.Count > 0 ? Loc.T("没有符合筛选条件的任务", "No matching tasks") : _app.ActivityState switch
             {
                 "starting" => Loc.T("正在连接任务引擎…", "Connecting activity engine…"),
                 "reconnecting" => Loc.T("连接中断，正在自动重连…", "Connection lost. Reconnecting automatically…"),
@@ -128,7 +152,7 @@ public partial class MainWindow
             };
             var empty = new StackPanel { Margin = new Thickness(10, 20, 10, 8), HorizontalAlignment = HorizontalAlignment.Center };
             empty.Children.Add(UI.Fixed(title, 14, 24, UI.Primary));
-            var help = UI.Fixed(_app.ActivityState switch
+            var help = UI.Fixed(projected.Count > 0 ? Loc.T("切换应用或状态以查看其他任务。", "Try a different app or state.") : _app.ActivityState switch
             {
                 "missing" => Loc.T("请使用包含 Pacer 引擎的完整安装包。", "Use a complete package that includes the Pacer engine."),
                 "reconnecting" => Loc.T("连接恢复后会继续监测现有会话。", "Monitoring existing conversations will resume when connected."),

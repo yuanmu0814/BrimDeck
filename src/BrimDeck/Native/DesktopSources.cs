@@ -9,6 +9,8 @@ namespace BrimDeck.Native;
 
 public sealed class DesktopSources : IDesktopSources
 {
+    private readonly DesktopDataDirectories _profiles = new();
+    public string? DataFolder(string application) => _profiles.Find(application);
     public ClaudeDesktopState ReadClaudeDesktop(DataLocations locations) => ClaudeDesktopReader.Read(locations);
     public GrokBotSignIn ReadGrokBotDesktop(DataLocations locations) => GrokBotDesktopReader.Read(locations);
 

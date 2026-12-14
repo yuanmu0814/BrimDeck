@@ -42,7 +42,7 @@ static class FrameRateTests
     private static void Table(Action<string, bool> check)
     {
         var table = CompactMonitor.Normalize(null);
-        check("Frame rate: precedes fans in the table, hidden", table[^2].Item == Frames && !table[^2].Visible && table[^1].Item == CompactMonitorItems.Fans);
+        check("Frame rate: precedes fans in the table, hidden", table[^4].Item == Frames && !table[^4].Visible && table[^3].Item == CompactMonitorItems.Fans && table.TakeLast(2).All(r => !r.Visible && (r.Item & CompactMonitor.Traffic) != 0));
 
         var full = CompactMonitor.Normalize(null);
         full.First(reading => reading.Item == Frames).Figures = [];

@@ -16,8 +16,12 @@ public enum WindowBehavior { Normal, Line, Hide }
 public enum ScreenContext { Desktop, Maximized, Borderless, Exclusive, BackgroundFullscreen }
 // The monitors that show the panel. Chosen uses DisplayMonitors and falls back to the primary monitor while none of them is connected.
 public enum DisplayPlacement { Primary, Chosen }
-// A chosen monitor: its device path, and its name at the time, so that a disconnected monitor can still be named.
-public sealed record ChosenDisplay(string Id, string Name);
+// A chosen monitor: its device path, and its name at the time, so that a disconnected monitor can still be named. Profile is
+// the profile its panel shows, or null for the current one (DeckSettings.CurrentProfile).
+public sealed record ChosenDisplay(string Id, string Name)
+{
+    public Guid? Profile { get; init; }
+}
 // One app's own answers to the three window rules, as "app rules": for each of the three contexts the app can be in, the
 // panel can follow the global rules (null) or choose one of the behaviors they offer. An app with all three set to Normal
 // is the full-screen exception as it began: its covering windows leave the panel alone. Path is the executable when it is
@@ -277,6 +281,7 @@ public static class MonitorSizes
 public sealed class DeckSettings
 {
     private List<AppEntry>? _apps;
+    private List<ExpandedReading>? _expanded;
     private List<CompactReading>? _readings;
     private List<CompactPart> _notchOrder = [.. CompactParts.Default], _capsuleOrder = [.. CompactParts.Default];
     private List<DeckPage> _pageOrder = [.. DeckPages.Order];
@@ -348,12 +353,16 @@ public sealed class DeckSettings
     public string Page1Hotkey { get; set; } = "";
     public string Page2Hotkey { get; set; } = "";
     public string Page3Hotkey { get; set; } = "";
+    public string TrimHotkey { get; set; } = "";
+    public string NextProfileHotkey { get; set; } = "";
+    public bool NvidiaDisplayCompatibility { get; set; }
+    public MemoryMode MemoryMode { get; set; } = MemoryMode.Balanced;
     public string RefreshHotkey { get; set; } = "";
     public string Hotkey(HotkeyKind kind) => (kind switch
     {
         HotkeyKind.Hide => HideHotkey, HotkeyKind.Expand => ExpandHotkey, HotkeyKind.Resize => ResizeHotkey, HotkeyKind.Move => MoveHotkey,
         HotkeyKind.ClickThrough => ClickThroughHotkey, HotkeyKind.OpenSettings => SettingsHotkey, HotkeyKind.Page1 => Page1Hotkey,
-        HotkeyKind.Page2 => Page2Hotkey, HotkeyKind.Page3 => Page3Hotkey, HotkeyKind.Refresh => RefreshHotkey, _ => ""
+        HotkeyKind.Page2 => Page2Hotkey, HotkeyKind.Page3 => Page3Hotkey, HotkeyKind.Trim => TrimHotkey, HotkeyKind.NextProfile => NextProfileHotkey, HotkeyKind.Refresh => RefreshHotkey, _ => ""
     }) ?? "";
     public void SetHotkey(HotkeyKind kind, string value)
     {
@@ -368,6 +377,8 @@ public sealed class DeckSettings
             case HotkeyKind.Page1: Page1Hotkey = value; break;
             case HotkeyKind.Page2: Page2Hotkey = value; break;
             case HotkeyKind.Page3: Page3Hotkey = value; break;
+            case HotkeyKind.Trim: TrimHotkey = value; break;
+            case HotkeyKind.NextProfile: NextProfileHotkey = value; break;
             case HotkeyKind.Refresh: RefreshHotkey = value; break;
         }
     }
@@ -458,6 +469,10 @@ public sealed class DeckSettings
     public PanelSize? QuickSize { get; set; }
     // BrimDeck drawn larger, in percent (PanelScales): the collapsed surface and the expanded panel, its pages, header and menus
     // grow together, as Windows' display scaling would for BrimDeck alone. Sizes stay saved before the scale.
+    public int CompactTransparency { get; set; }
+    public int ExpandedTransparency { get; set; }
+    public int BorderTransparency { get; set; }
+    public int ContentTransparency { get; set; }
     public int PanelScale { get; set; } = PanelScales.Default;
     public int OpenDelay { get; set; } = 0;
     // The collapsed panel opens on a click instead of on hover; OpenDelay then does not apply.
@@ -498,14 +513,30 @@ public sealed class DeckSettings
     public CompactSmoothing CompactSmoothing { get; set; } = CompactSmoothing.Ten;
     // Seconds between readings: 1 or 2.
     public int MonitorInterval { get; set; } = 1;
+    // How the processor's cores are drawn, collapsed and expanded: columns, a dot matrix, or by the count and the room (Auto).
+    public CoreDisplay CoreDisplay { get; set; } = CoreDisplay.Auto;
+    public int CoreMatrixColumns { get; set; }
+    // Null means this profile has never edited the grid and should seed it from the older reading/card settings; an empty list is
+    // an explicit choice to show no grid tiles. Saved under its own name: the grid had two columns before it was ever released, and
+    // tiles saved then are not read as four-column ones.
+    [JsonPropertyName("ExpandedLayoutGrid")]
+    public List<ExpandedGridTile>? ExpandedGridTiles { get; set; }
+    public bool ExpandedCustomCards { get; set; }
+    public List<ExpandedCard> ExpandedCardOrder { get; set; } = [];
+    // The span the traffic shown beside the network's rates is summed over, from Windows' own record (TrafficPeriods).
+    public TrafficPeriod MonitorTrafficPeriod { get; set; } = TrafficPeriod.Today;
+    // Memory and the drives show what is free in place of what is in use, collapsed and expanded alike: the figures, the dials and
+    // the bars. Their color still follows the share in use (ReadingLevels), so little room left shows as a warning.
+    public bool MonitorShowFree { get; set; }
     public bool MonitorProcesses { get; set; } = true;
     public ProcessSort MonitorSort { get; set; }
     public MonitorMain MonitorMain { get; set; }
     // The graphics adapter the monitor shows, by its key (GpuSample.Key), and its name to find it by should its ids change and to
     // name it while it is not connected; null for 自动 (GpuChoice.Auto). Files saved before there was a choice read as 自动.
     public string? MonitorGpu { get; set; }
+    // Where the graphics adapters' usage comes from, on the page and the collapsed row alike (GpuUsageSource).
+    public GpuUsageSource MonitorGpuUsage { get; set; }
     public string? MonitorGpuName { get; set; }
-    public MonitorProcessView MonitorProcessView { get; set; }
     // The expanded page shows the temperatures the system reports (Temperatures); off, none are read for it. Off by default: asking
     // a driver for a temperature froze one laptop (SensorStops), so a new user turns them on knowingly.
     public bool MonitorTemperatures { get; set; }
@@ -522,6 +553,19 @@ public sealed class DeckSettings
     public bool MonitorFrames { get; set; }
     public bool MonitorFans { get; set; } = true;
     // The notch and the capsule each switch the system readings on; what they show is shared.
+    // The table of what the expanded page shows and in which order (ExpandedMonitor). A file saved before it has none: the table is then
+    // the four switches above in the default order, so the page looks as it did, and follows those switches until a table is set.
+    // Once set, the table is what the page follows and Normalize writes the four switches to match it, for older versions.
+    [JsonPropertyName("ExpandedReadings"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ExpandedReading>? ExpandedTable { get => _expanded; set => _expanded = value; }
+    // Whether the expanded page shows an item (the table, or the old switches before one is set).
+    public bool ShowsExpanded(ExpandedItem item) => ExpandedReadings.Any(reading => reading.Item == item && reading.Visible);
+    [JsonIgnore]
+    public List<ExpandedReading> ExpandedReadings
+    {
+        get => _expanded ?? ExpandedMonitor.Defaults(MonitorProcesses, MonitorStorage, MonitorPower, MonitorFrames);
+        set => _expanded = value;
+    }
     public bool NotchMonitor { get; set; }
     public bool CapsuleMonitor { get; set; }
     // The order of the quota rings, the title or lyric, the system readings, the equalizer and the clock, for the notch and the capsule each.
@@ -559,6 +603,12 @@ public sealed class DeckSettings
     public bool QuotaAlerts { get; set; } = true;
     // Also reads the Claude Code and Codex CLI session records inside WSL distributions. Off by default: it starts stopped distributions.
     public bool IncludeWsl { get; set; }
+    // The named profiles (DeckProfile, Profiles). The current one's settings are the ordinary members of this class; ReturnProfile is
+    // the profile a rule replaced while it holds (ProfileRule), to come back to when it stops holding or BrimDeck starts again.
+    public List<DeckProfile> Profiles { get; set; } = [];
+    public Guid CurrentProfile { get; set; }
+    public Guid? ReturnProfile { get; set; }
+    public List<ProfileRule> ProfileRules { get; set; } = [];
     // The ordered application list; the order is the column order of the expanded panel. Claude and Codex are shown
     // at first; the other built-in applications are listed but hidden.
     public List<AppEntry> Apps
@@ -644,6 +694,11 @@ public sealed class DeckSettings
         var copy = (DeckSettings)MemberwiseClone();
         copy._apps = _apps?.Select(app => app.Copy()).ToList();
         copy._readings = _readings?.Select(reading => reading?.Copy()!).ToList();
+        copy.Profiles = [.. (Profiles ?? []).Select(profile => profile.Copy())];
+        copy.ProfileRules = [.. (ProfileRules ?? []).Select(rule => rule.Copy())];
+        copy._expanded = _expanded?.Select(reading => reading?.Copy()!).ToList();
+        copy.ExpandedGridTiles = ExpandedGridTiles is null ? null : [.. ExpandedGridTiles];
+        copy.ExpandedCardOrder = [.. ExpandedCardOrder ?? []];
         copy.MonitorCustomColors = (MonitorCustomColors ?? new()).Copy();
         copy._notchOrder = [.. _notchOrder]; copy._capsuleOrder = [.. _capsuleOrder]; copy._pageOrder = [.. _pageOrder];
         copy.ClockGradient = [.. ClockGradient ?? [.. ClockColors.Sunset]];
@@ -680,21 +735,36 @@ public sealed class DeckSettings
         MonitorWidth = double.IsFinite(MonitorWidth) ? Math.Clamp(MonitorWidth, DeckPages.MinWidth, DeckPages.MaxWidth) : MonitorSizes.Default.Width;
         MonitorHeight = double.IsFinite(MonitorHeight) ? Math.Clamp(MonitorHeight, DeckPages.MinHeight, DeckPages.MaxHeight) : MonitorSizes.Default.Height;
         PanelScale = PanelScales.Fit(PanelScale);
+        CompactTransparency = Math.Clamp(CompactTransparency, 0, 100);
+        ExpandedTransparency = Math.Clamp(ExpandedTransparency, 0, 100);
+        BorderTransparency = Math.Clamp(BorderTransparency, 0, 100);
+        ContentTransparency = Math.Clamp(ContentTransparency, 0, 90);
         if (!Enum.IsDefined(MonitorPalette)) MonitorPalette = MonitorPalette.Theme;
         MonitorCustomColors ??= new();
         MonitorCustomColors.Normalize();
         CompactWarningColor = AppPresets.NormalizeColor(CompactWarningColor) is { Length: > 0 } warning ? warning : null;
         CompactCriticalColor = AppPresets.NormalizeColor(CompactCriticalColor) is { Length: > 0 } critical ? critical : null;
         MonitorInterval = Math.Clamp(MonitorInterval, 1, 2);
+        if (!Enum.IsDefined(MemoryMode)) MemoryMode = MemoryMode.Balanced;
+        if (!Enum.IsDefined(MonitorTrafficPeriod)) MonitorTrafficPeriod = TrafficPeriod.Today;
         if (!Enum.IsDefined(MonitorSort)) MonitorSort = ProcessSort.Cpu;
         if (!Enum.IsDefined(MonitorMain)) MonitorMain = MonitorMain.Cpu;
+        if (!Enum.IsDefined(MonitorGpuUsage)) MonitorGpuUsage = GpuUsageSource.Driver;
         MonitorGpu = string.IsNullOrWhiteSpace(MonitorGpu) ? null : MonitorGpu.Trim();
         MonitorGpuName = MonitorGpu is null || string.IsNullOrWhiteSpace(MonitorGpuName) ? null : MonitorGpuName.Trim();
-        if (!Enum.IsDefined(MonitorProcessView)) MonitorProcessView = MonitorProcessView.Auto;
         if (!Enum.IsDefined(CompactSmoothing)) CompactSmoothing = CompactSmoothing.Ten;
         if (!Enum.IsDefined(CompactMonitor)) CompactMonitor = CompactMonitorMode.Full;
+        if (!Enum.IsDefined(CoreDisplay)) CoreDisplay = CoreDisplay.Auto;
+        CoreMatrixColumns = CoreMatrix.NormalizeColumns(CoreMatrixColumns);
+        if (ExpandedGridTiles is not null) ExpandedGridTiles = ExpandedGrid.Normalize(ExpandedGridTiles);
+        ExpandedCardOrder = ExpandedCards.Normalize(ExpandedCardOrder);
         CompactMonitorItems &= CompactMonitorItems.All;
         if (CompactMonitorItems == CompactMonitorItems.None) CompactMonitorItems = CompactMonitorItems.Cpu;
+        if (_expanded is not null)
+        {
+            _expanded = ExpandedMonitor.Normalize(_expanded);
+            (MonitorProcesses, MonitorStorage, MonitorPower, MonitorFrames) = ExpandedMonitor.Switches(_expanded);
+        }
         CompactReadings = Core.CompactMonitor.Normalize(CompactReadings);
         FanMaximumRpm = FanMaximumRpm is >= 1000 and <= 15000 ? FanMaximumRpm : FanSpeeds.DefaultMaximumRpm;
         Core.CompactMonitor.MoveColors(this);
@@ -766,8 +836,9 @@ public sealed class DeckSettings
             .Take(AppPresets.MaximumFullscreenExceptions).ToList();
         static WindowBehavior? Valid(WindowBehavior? choice) => choice is null || Enum.IsDefined(choice.Value) ? choice : null;
         DisplayMonitors = (DisplayMonitors ?? []).OfType<ChosenDisplay>().Where(d => !string.IsNullOrWhiteSpace(d.Id))
-            .Select(d => new ChosenDisplay(d.Id.Trim(), (d.Name ?? "").Trim())).DistinctBy(d => d.Id).ToList();
+            .Select(d => d with { Id = d.Id.Trim(), Name = (d.Name ?? "").Trim() }).DistinctBy(d => d.Id).ToList();
         if (Display == DisplayPlacement.Chosen && DisplayMonitors.Count == 0) Display = DisplayPlacement.Primary;
+        Core.Profiles.Normalize(this);
     }
 }
 
@@ -790,6 +861,7 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
     public string DirectoryPath { get; } = directory;
     public string FilePath => Path.Combine(DirectoryPath, "settings.json");
     // Worded when shown, in the language the loaded settings choose.
+    private bool _readOnly;
     private Func<string>? _loadWarning;
     public string? LoadWarning => _loadWarning?.Invoke();
     // True when the last Load found no settings file, or none it could read, and returned defaults.
@@ -798,7 +870,7 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
     private DeckSettings FirstStart() { IsFirstStart = true; return new() { Language = Loc.SystemLanguage() }; }
     public DeckSettings Load()
     {
-        _snapshots = []; _newerFile = null; _unknown = []; IsFirstStart = false; _loadWarning = null;
+        _snapshots = []; _newerFile = null; _unknown = []; _readOnly = false; IsFirstStart = false; _loadWarning = null;
         try
         {
             if (!File.Exists(FilePath)) return FirstStart();
@@ -836,6 +908,7 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
         catch (Exception)
         {
             var kept = KeepUnreadable();
+            _readOnly = kept is null;
             _loadWarning = kept is null
                 ? () => Loc.T("无法读取已保存的设置，本次使用默认值。", "The saved settings could not be read. Default settings are used this time.")
                 : () => Loc.T($"无法读取已保存的设置，本次使用默认值。原文件已另存为 {kept}。", $"The saved settings could not be read. Default settings are used this time. The original file is kept as {kept}.");
@@ -888,6 +961,7 @@ public sealed class SettingsStore(string directory, string? appVersion = null)
 
     public void Write(string text)
     {
+        if (_readOnly) throw new IOException(Loc.T("未能备份原设置，本次暂停写入。", "Settings backup failed. Writes are suspended for this session."));
         Directory.CreateDirectory(DirectoryPath);
         var temporary = FilePath + ".tmp";
         File.WriteAllText(temporary, text);

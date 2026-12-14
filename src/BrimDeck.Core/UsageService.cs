@@ -8,6 +8,7 @@ namespace BrimDeck.Core;
 public sealed record LocalEndpoint(int Port, string Scheme, string Token);
 public interface IDesktopSources
 {
+    string? DataFolder(string application) => null;
     ClaudeDesktopState ReadClaudeDesktop(DataLocations locations) => new(false, []);
     GrokBotSignIn ReadGrokBotDesktop(DataLocations locations) => new(false, "");
     string? ReadCursorToken(string database);
@@ -656,7 +657,7 @@ public sealed class UsageService(IDesktopSources desktop, DataLocations? locatio
     private async Task ReadGrokBotAsync(ProviderSnapshot snapshot, DateTimeOffset now, CancellationToken ct)
     {
         GrokBotSignIn signIn;
-        try { signIn = desktop.ReadGrokBotDesktop(_locations); }
+        try { signIn = desktop.ReadGrokBotDesktop(_locations with { GrokBotDirectory = desktop.DataFolder("Grok Bot") }); }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or FormatException or
             ArgumentException or System.Security.Cryptography.CryptographicException)
         { signIn = new(true, "", true); }
@@ -697,7 +698,7 @@ public sealed class UsageService(IDesktopSources desktop, DataLocations? locatio
 
     // The desktop app's cached reading, ignored when it claims a time well in the future.
     private GrokBotReading? ReadGrokBotCache(DateTimeOffset now)
-        => GrokBotUsage.ReadCache(GrokBotUsage.Folder(_locations.Roaming)) is { } reading && reading.ReadAt <= now.AddMinutes(5) ? reading : null;
+        => GrokBotUsage.ReadCache(desktop.DataFolder("Grok Bot") ?? GrokBotUsage.Folder(_locations.Roaming)) is { } reading && reading.ReadAt <= now.AddMinutes(5) ? reading : null;
     private static string PooledNote => Loc.T("；账户使用企业共享额度，没有单独的使用比例", "; the account uses a pooled enterprise allowance, which has no share of its own");
     private static string GrokBotCacheSource => Loc.T("Grok Bot 桌面版 · 本地缓存", "Grok Bot desktop app · local cache");
     private static string GrokBotCachePlanSource => Loc.T("Grok Bot 桌面版本地缓存", "Grok Bot desktop app local cache");
@@ -760,7 +761,8 @@ public sealed class UsageService(IDesktopSources desktop, DataLocations? locatio
 
     private async Task ReadCursorAsync(ProviderSnapshot snapshot, DateTimeOffset now, DateTimeOffset start, CancellationToken ct)
     {
-        var token = desktop.ReadCursorToken(_locations.CursorDatabase);
+        var token = desktop.ReadCursorToken(desktop.DataFolder("Cursor") is { } folder
+            ? Path.Combine(folder, "User", "globalStorage", "state.vscdb") : _locations.CursorDatabase);
         snapshot.UsageNote = Loc.T("Cursor Token 明细来自账户用量接口，包含其他设备上的用量。", "Cursor token details come from the account usage API and include usage on other devices.");
         if (string.IsNullOrWhiteSpace(token))
         { snapshot.StatusLabel = Loc.T("未连接", "Not connected"); snapshot.Status = Loc.T("请打开 Cursor 并确认已登录", "Open Cursor and make sure you are signed in."); return; }

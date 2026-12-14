@@ -76,7 +76,8 @@ BrimDeck sits at the top center of the screen and comes in three styles: Notch (
 - One column per tool shows the plan, quota usage and reset countdowns, for up to 7 tools at once.
 - Periodic percentage quotas also show Codex Pacer's forecast: when the allowance is expected to run out, or how much should remain at reset. Each window uses its own average consumption since it opened; the first 5% waits for more data. Stale or failed readings have no forecast. Narrow panels show a shorter label, with the full estimate and calculation basis on hover.
 - The bottom of each column totals tokens and estimated cost for today and the last 7 days.
-- Token and cost details are available for each model, filtered by tool and date range. The trend chart shows daily tokens or costs for the same selection.
+- Open the daily or seven-day model details to switch between hourly and daily tokens or costs. Select several apps for a color-coded stacked chart. Today ends at the current hour.
+- Filter live tasks by provider and status. The separate, read-only Pacer engine still supplies the task data.
 
 You can choose the quota providers and set the quota and usage source of each column separately. See [Supported tools](docs/en-US/ai-tools.md).
 
@@ -96,7 +97,9 @@ Works with players that use Windows media controls, with extra support for some 
 <img src="docs/en-US/images/monitor.png" width="100%" alt="System monitor page: CPU usage and each core, GPU, memory, network speed and the busiest apps">
 
 - Shows CPU, GPU and memory usage and network speed in real time, along with the usage of each core. With more than one graphics card, the discrete one shows by default; click the large GPU reading to show the next card, or choose one under Settings › System monitor › GPU.
-- Lists the busiest apps by CPU or memory; click an app for its details.
+- Sort processes by CPU, memory or GPU. View VRAM, a core matrix, Windows traffic totals and used or remaining space.
+- Under System monitor › Display and readings, use automatic layout or drag and resize items in a custom grid. Read and write rates and active time are grouped by physical disk across partitions.
+- Optional enhanced CPU readings require a separate installation of PawnIO and the sensor service under Enhanced sensors. USB temperature support uses its own service.
 - Shows capacity and used space for each drive letter, including internal drives, USB disks, USB sticks and memory cards; network and optical drives are excluded. Mounts and removals appear on the next drive refresh, and USB drives can also be selected for the capsule.
 - Shows CPU, GPU, internal SSD and supported USB disk temperatures (you can turn them off in settings; the CPU, GPU and drive readings in the notch or capsule can show them too). Standard temperature queries need no administrator rights or drivers. For USB bridges that require SMART access, Settings › System monitor › Display and readings › USB disk temperatures installs a separate temperature service with one administrator confirmation. Readings then resume after BrimDeck or Windows restarts, including after a portable update. The service is stored in protected Program Files, starts on demand and exits after 60 seconds without requests; the main app keeps its ordinary permissions. Settings can pause/resume readings without another confirmation, or uninstall the service with administrator confirmation. Sensor reads only: SMART is never enabled, self-tests are never started and drive settings are never changed. Unavailable sensors are left out. The GPU temperature is the one Task Manager shows; the CPU temperature comes from the firmware's ACPI thermal zones, may be the board's rather than the CPU's own, and many PCs do not provide it.
 - Shows the whole machine's power draw in watts, with the last minute as a curve and the peak since the page was opened; the tooltip adds the mean and what the figure is made of (Settings › System monitor › Show power; the notch or capsule can show it too). The figure comes from the PC's own power meter if it has one, else from the battery's discharge while a laptop runs on battery, else it is an estimate (the tooltip says so) from the processor's power and an NVIDIA graphics card's board power, which leaves out the display, storage, fans and power-supply loss. It is read only while the page or the notch or capsule shows it, and the NVIDIA card is asked only while it is working. No administrator rights or drivers are needed.
@@ -112,6 +115,12 @@ The page is adapted from [ftop](https://github.com/Nongfsq/ftop) by Nongfsq (MIT
 
 - Built-in themes include Dark, Light, One Dark Pro, GitHub Dark, GitHub Light, Dracula, Night Owl and Cyberpunk: Edgerunners.
 - On the Panel theme page in settings, you can change the background, foreground, accent and other colors and save them as a custom theme, or write a theme file by following the [theme guide](docs/en-US/themes.md).
+
+### Profiles and local data
+
+- In Displays and profiles, assign profiles to monitors, switch automatically with foreground or running apps, and import or export profiles. API keys are excluded by default.
+- In General, adjust background, border and text transparency, choose a resource mode or enable NVIDIA display mode compatibility. Triple-click the clock or use the tray menu to free BrimDeck memory.
+- Select an empty local directory in About BrimDeck. The next launch copies settings, caches and local credentials. The new directory becomes active only after the copy succeeds. The originals are kept.
 
 ## Install
 

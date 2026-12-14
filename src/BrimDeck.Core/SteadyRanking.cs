@@ -20,6 +20,8 @@ public sealed class SteadyRanking(double relative, double margin, double fall)
     public static SteadyRanking Cpu() => new(.12, 1, 4);
     // For memory in bytes.
     public static SteadyRanking Memory() => new(.04, 24 * 1_048_576, 4);
+    // For graphics use in percent of an engine (0..100), as Task Manager's GPU column.
+    public static SteadyRanking Gpu() => new(.12, 1, 4);
 
     // The order to show the entries in, elapsed seconds after the last call. With hold nothing already listed changes rank;
     // entries that left are dropped and new ones go last.
@@ -43,12 +45,20 @@ public sealed class SteadyRanking(double relative, double margin, double fall)
         // Arrivals are placed even under a hold when there was no list before.
         if (!hold || !known)
         {
-            for (int index = 1; index < result.Count; index++)
+            // Most rows keep their place. If this level cannot pass the lowest threshold already
+            // seen, no earlier row needs checking. Moving within that prefix leaves its minimum unchanged.
+            double lowest = double.PositiveInfinity;
+            for (int index = 0; index < result.Count; index++)
             {
                 double level = next[result[index]];
-                int target = result.FindIndex(0, index, other => level > next[other] * (1 + Relative) + Margin);
-                if (target < 0) continue;
-                var id = result[index]; result.RemoveAt(index); result.Insert(target, id);
+                if (level > lowest)
+                {
+                    int target = 0;
+                    while (!(level > next[result[target]] * (1 + Relative) + Margin)) target++;
+                    var id = result[index]; result.RemoveAt(index); result.Insert(target, id);
+                }
+                double threshold = level * (1 + Relative) + Margin;
+                if (threshold < lowest) lowest = threshold;
             }
         }
         _order = result;

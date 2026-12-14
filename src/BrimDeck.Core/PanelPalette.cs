@@ -76,8 +76,11 @@ public sealed class PanelPalette
     public PanelThemeEffectValues Effects { get; }
     // A textured or decorated surface, like a gradient, has no single color to fade text into.
     public bool HasOverlay => Effects.SurfaceGradient.Count > 0 || Effects.Scanlines > 0 || Effects.Texture > 0 || Effects.Decor is not null;
-    // Whether this is a theme's night look (PanelThemes.Resolve).
-    public bool IsNight { get; init; }
+    // Which of a theme's looks this is (PanelThemes.Resolve); the day look for a theme with only one.
+    public DaylightLook Look { get; init; }
+    public bool IsNight => Look == DaylightLook.Night;
+    // How the theme answers the pointer, held to MotionSafety's limits.
+    public ThemeMotion Motion { get; init; } = ThemeMotion.Default;
     public IReadOnlyList<PanelThemeAdjustment> Adjustments { get; }
 
     // The theme's default color for an application column. The dark theme names every source, and every theme builds on it.

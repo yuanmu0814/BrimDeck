@@ -37,6 +37,9 @@ internal sealed record SettingsPalette(bool Dark)
         Brush("SettingsAccent", Dark ? "#348AEB" : "#2374DE");
         // The fill of buttons with white text on the accent: at least 4.5:1 for that text, at rest and under the pointer, in both
         // modes (the dark mode's own accent is too light for it).
+        Brush("SettingsAccentText", Accent); Brush("SettingsAccentTint", Dark ? "#24324A" : "#E4EEFC");
+        // A deeper wash, for a part inside something already on the pale wash (the monitor sketch's memory and rates).
+        Brush("SettingsAccentTintStrong", Dark ? "#2F4A75" : "#C8DCFA");
         Brush("SettingsAccentFill", "#2374DE");
         Brush("SettingsAccentHover", "#1964C7");
         Brush("SettingsSliderAccent", Accent); Brush("SettingsTrackBrush", Dark ? "#42424A" : "#D3D6DF");

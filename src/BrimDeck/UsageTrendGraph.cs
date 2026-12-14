@@ -1,177 +1,216 @@
 using System.Globalization;
 using System.Windows;
-using System.Windows.Automation;
-using System.Windows.Automation.Peers;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using BrimDeck.Core;
 
 namespace BrimDeck;
 
-// Adapted from upstream #377. Compresses empty dates without losing their positions and fits labels to the available width.
-internal sealed class UsageTrendGraph : FrameworkElement
+// One application's points (days or hours) in the usage trend, drawn in its colour.
+internal sealed record UsageTrendSeries(string Name, string Color, IReadOnlyList<UsageTrendPoint> Points);
+
+// Usage bars by day or by hour for the model-details page. Values are tokens or USD cost. With several applications each bar is
+// their parts stacked in the order given, the first at the bottom; the tooltip names the day or hour and each application's amount.
+internal sealed class UsageTrendGraph : RasterTextElement
 {
-    private const double Pad = 3, LabelBand = 17;
-    private readonly UsageDateRange _range;
-    private readonly IReadOnlyDictionary<int, UsageTrendDay> _days;
-    private readonly int _count;
-    private readonly Brush _fill;
-    private readonly bool _incomplete, _unpriced;
-    private readonly long _peakTokens;
-    private readonly CostSummary? _peakCost;
-    private readonly ToolTip _tip = new() { Placement = PlacementMode.Mouse, StaysOpen = true };
-    private bool _cost;
-    private int _selected = -1;
+    private PanelLook Look => PanelLook.Of(this);
+    private readonly IReadOnlyList<UsageTrendSeries> _series;
+    private readonly IReadOnlyList<UsageTrendPoint> _days;
+    private readonly bool _cost, _hourly;
+    private int _hot = -1;
+    private readonly ToolTip _tip = new();
+    private double _cachedWidth = -1, _cachedHeight = -1, _cachedPpd = -1;
+    private int _cachedLook = -1;
+    private Brush[] _cachedFills = [];
+    private RectangleGeometry?[] _cachedClips = [];
+    private List<(FormattedText Text, Point Position)> _cachedLabels = [];
 
-    public UsageTrendGraph(UsageDateRange range, IReadOnlyDictionary<int, UsageTrendDay> days, string color, bool incomplete, double height)
+    public UsageTrendGraph(IReadOnlyList<UsageTrendSeries> series, IReadOnlyList<UsageTrendPoint> totals, bool cost, bool hourly)
     {
-        _range = range; _days = days; _fill = UI.Brush(color); _incomplete = incomplete;
-        _count = (range.End - range.Start).Days + 1;
-        _peakTokens = days.Values.Select(day => day.Tokens).DefaultIfEmpty().Max();
-        _peakCost = days.Values.Where(day => day.Cost.HasValue).MaxBy(day => day.Cost.Amount)?.Cost;
-        _unpriced = days.Values.Any(day => day.Cost.Unpriced > 0);
-        Height = height;
+        _series = series; _days = totals; _cost = cost; _hourly = hourly;
         ClipToBounds = true;
-        Focusable = true;
+        SnapsToDevicePixels = true;
+        _tip.Placement = System.Windows.Controls.Primitives.PlacementMode.Mouse;
         _tip.PlacementTarget = this;
-        Unloaded += (_, _) => ClearDay();
-        IsVisibleChanged += (_, _) => { if (!IsVisible) ClearDay(); };
-        AutomationProperties.SetAutomationId(this, "model-usage-trend-graph");
+        Unloaded += (_, _) => _tip.IsOpen = false;
     }
 
-    public string PeakText
+    private string Amount(UsageTrendPoint day) => _cost
+        ? UI.Cost(new CostSummary(day.Cost, day.Known ? 1 : 0, 0, day.Unpriced))
+        : Loc.T($"{UI.Number(day.Tokens)} Token", $"{UI.Number(day.Tokens)} tokens");
+
+    private UIElement TipContent(int index)
     {
-        get
+        var day = _days[index];
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        void Line(string text, int column, int span = 1, TextAlignment alignment = TextAlignment.Left, double left = 0)
         {
-            if (_cost && _peakCost is null && _unpriced) return Loc.T("费用峰值未知", "Cost peak unknown");
-            bool partial = _incomplete || _cost && _unpriced;
-            string amount = _cost ? _peakCost is { } price ? UI.Amount(price) : "$0.00" : UI.Number(_peakTokens);
-            return partial ? Loc.T($"已知峰值 {amount}", $"Known peak {amount}") : Loc.T($"单日峰值 {amount}", $"Daily peak {amount}");
+            var block = new BrowserLabel { Text = text, TextAlignment = alignment, Margin = new Thickness(left, 0, 0, 0) };
+            Grid.SetRow(block, grid.RowDefinitions.Count - 1); Grid.SetColumn(block, column); Grid.SetColumnSpan(block, span);
+            grid.Children.Add(block);
         }
+        void Row() => grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        string when = _hourly ? $"{day.Start.ToString("yyyy-MM-dd HH:00", CultureInfo.InvariantCulture)}–{day.Start.AddHours(1).ToString("HH:00", CultureInfo.InvariantCulture)}"
+            : day.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        Row(); Line(when, 0, 3);
+        if (_series.Count > 1)
+        {
+            // Listed top to bottom as the parts are stacked, the top part first.
+            foreach (var series in _series.Reverse())
+            {
+                Row();
+                var dot = new Ellipse { Width = 7, Height = 7, Fill = UI.Brush(series.Color), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+                Grid.SetRow(dot, grid.RowDefinitions.Count - 1); grid.Children.Add(dot);
+                Line(series.Name, 1);
+                Line(Amount(series.Points[index]), 2, alignment: TextAlignment.Right, left: 16);
+            }
+            Row(); Line(Loc.T("合计", "Total"), 0, 2); Line(Amount(day), 2, alignment: TextAlignment.Right, left: 16);
+        }
+        else { Row(); Line(Amount(day) + (_cost ? "" : $" ({day.Tokens:N0})"), 0, 3); }
+        if (_cost && day.Unpriced > 0)
+        {
+            Row();
+            Line(day.Cost == 0 ? Loc.T("未匹配到完整价格", "Prices could not be matched for every record")
+                : Loc.T($"{day.Unpriced} 条记录未计价", Loc.Count(day.Unpriced, "record has", "records have") + " no price"), 0, 3);
+        }
+        return grid;
     }
-
-    public void SetMetric(bool cost)
-    {
-        _cost = cost;
-        ClearDay();
-        InvalidateVisual();
-    }
-
-    protected override AutomationPeer OnCreateAutomationPeer() => new SpokenPeer(this, () =>
-        Loc.T("用量趋势，", "Usage trend, ") + PeakText + (_selected >= 0 ? "\n" + Describe(_selected) : ""));
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        base.OnMouseMove(e);
-        double width = ActualWidth - 2 * Pad;
-        if (width <= 0) return;
-        int day = (int)Math.Floor((e.GetPosition(this).X - Pad) / width * _count);
-        ShowDay(Math.Clamp(day, 0, _count - 1), PlacementMode.Mouse);
-    }
-
-    protected override void OnMouseLeave(MouseEventArgs e) { base.OnMouseLeave(e); ClearDay(); }
-    protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e) { base.OnLostKeyboardFocus(e); ClearDay(); }
-
-    protected override void OnKeyDown(KeyEventArgs e)
-    {
-        base.OnKeyDown(e);
-        int day = e.Key switch
-        {
-            Key.Left => _selected <= 0 ? 0 : _selected - 1,
-            Key.Right => Math.Min(_count - 1, _selected + 1),
-            Key.Home => 0,
-            Key.End => _count - 1,
-            _ => -1
-        };
-        if (day < 0) return;
-        ShowDay(day, PlacementMode.Bottom);
-        e.Handled = true;
-    }
-
-    private string Describe(int index)
-    {
-        string date = Date(index).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var day = _days.GetValueOrDefault(index);
-        string amount;
-        if (day is null && _incomplete) amount = Loc.T("暂无已知记录", "No records available");
-        else if (!_cost) amount = $"{day?.Tokens ?? 0:N0} Token";
-        else if (day is null) amount = "$0.00";
-        else
-        {
-            var price = day.Cost;
-            amount = !price.HasValue && price.Unpriced > 0 ? Loc.T("费用未知", "Cost unknown") : UI.Cost(price);
-            if (price.IsEstimate) amount += Loc.T("（含估算）", " (includes estimates)");
-            if (price.Unpriced > 0) amount += "\n" + Loc.T($"{price.Unpriced} 条记录未计价", Loc.Count(price.Unpriced, "unpriced record", "unpriced records"));
-        }
-        if (_incomplete) amount += "\n" + Loc.T("所选时段的记录尚未读取完整", "Records for the selected period are incomplete");
-        return date + "\n" + amount;
-    }
-
-    private void ShowDay(int day, PlacementMode placement)
-    {
-        if (_selected == day && _tip.IsOpen && _tip.Placement == placement) return;
-        _selected = day;
-        _tip.Placement = placement;
-        _tip.Content = Describe(day);
+        int index = Hit(e.GetPosition(this).X);
+        if (index == _hot) return;
+        _hot = index;
+        if (index < 0 || index >= _days.Count) { _tip.IsOpen = false; InvalidateVisual(); return; }
+        _tip.Content = TipContent(index);
         _tip.IsOpen = true;
         InvalidateVisual();
     }
 
-    private void ClearDay()
+    protected override void OnMouseLeave(MouseEventArgs e)
     {
-        if (_selected < 0) return;
-        _selected = -1;
-        _tip.IsOpen = false;
-        InvalidateVisual();
+        _hot = -1; _tip.IsOpen = false; InvalidateVisual();
     }
 
-    private DateTime Date(int index) => _range.Start.AddDays(index);
+    private int Hit(double x)
+    {
+        if (_days.Count == 0 || ActualWidth <= 0) return -1;
+        var (gap, bar) = Layout();
+        if (bar <= 0) return -1;
+        double at = Pad;
+        for (int i = 0; i < _days.Count; i++)
+        {
+            if (x >= at && x < at + bar) return i;
+            at += bar + gap;
+        }
+        return -1;
+    }
+
+    private const double Pad = UsageTrend.GraphPad, LabelBand = 16;
+    private (double Gap, double Bar) Layout() => UsageTrend.Layout(_days.Count, ActualWidth);
+
+    private void EnsureRenderCache(double width, double height, double gap, double bar, double pitch, double chartBottom, double chartHeight, double max)
+    {
+        double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        int lookGen = Look.Generation;
+        if (_cachedWidth == width && _cachedHeight == height && _cachedPpd == ppd && _cachedLook == lookGen) return;
+        _cachedWidth = width; _cachedHeight = height; _cachedPpd = ppd; _cachedLook = lookGen;
+
+        _cachedFills = new Brush[_series.Count];
+        for (int s = 0; s < _series.Count; s++) _cachedFills[s] = UI.Brush(_series[s].Color);
+
+        _cachedClips = new RectangleGeometry?[_days.Count];
+        for (int i = 0; i < _days.Count; i++)
+        {
+            double val = _cost ? (double)_days[i].Cost : _days[i].Tokens;
+            if (_cost && _days[i].Unpriced > 0 && _days[i].Cost == 0 || val <= 0) continue;
+            double h = Math.Max(2, chartHeight * (val / max));
+            double top = Math.Round(chartBottom - h);
+            var clip = new RectangleGeometry(new Rect(Pad + i * pitch, top, bar, chartBottom - top), 2, 2);
+            clip.Freeze();
+            _cachedClips[i] = clip;
+        }
+
+        _cachedLabels = [];
+        var brush = UI.Brush(Look.Tertiary);
+        var typeface = new Typeface(UI.PanelFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        bool severalDays = _days[^1].Start.Date > _days[0].Start.Date;
+        int step = 1;
+        string Text(int i)
+        {
+            var start = _days[i].Start;
+            bool date = !_hourly || step >= 24 || severalDays && start.Hour == 0;
+            return start.ToString(date ? "MM-dd" : "HH:00", CultureInfo.InvariantCulture);
+        }
+        FormattedText Label(int i) => new(Text(i), CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface, 10, brush, ppd);
+        step = UsageTrend.LabelStep(pitch, Label(_days.Count - 1).Width, _hourly);
+        int first = _hourly ? (_days.Count - 1) / step * step : _days.Count - 1;
+        double nextLeft = double.PositiveInfinity;
+        for (int i = first; i >= 0; i -= step)
+        {
+            var text = Label(i);
+            double left = Math.Round(Math.Clamp(Pad + i * pitch + (bar - text.Width) / 2, 0, Math.Max(0, width - text.Width)));
+            if (left + text.Width + 4 > nextLeft) continue;
+            _cachedLabels.Add((text, new Point(left, chartBottom + 2)));
+            nextLeft = left;
+        }
+    }
 
     protected override void OnRender(DrawingContext dc)
     {
+        // A transparent ground makes zero-height days and the gaps around the labels hit-testable.
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
-        double width = ActualWidth - 2 * Pad, bottom = ActualHeight - LabelBand, top = 3;
-        if (width <= 0 || bottom <= top) return;
-        var dpi = VisualTreeHelper.GetDpi(this);
-        double slot = width / _count;
-        double bar = Math.Min(width, Math.Clamp(slot * .72, 1 / dpi.DpiScaleX, 44));
-        double peak = _cost ? (double)(_peakCost?.Amount ?? 0) : _peakTokens;
-        double Center(int index) => Pad + (index + .5) * slot;
-        var axis = new Pen(UI.Brush(UI.Hairline), 1 / dpi.DpiScaleY);
-        var missing = new Pen(UI.Brush(UI.Secondary), 1);
-        dc.DrawLine(axis, new Point(Pad, bottom), new Point(Pad + width, bottom));
-        if (_selected >= 0)
-            dc.DrawRectangle(UI.Brush(UI.FillSelected), null, new Rect(Pad + _selected * slot, top, slot, bottom - top));
-        foreach (var (index, day) in _days)
+        if (_days.Count == 0 || ActualWidth <= 0 || ActualHeight <= LabelBand) return;
+        var (gap, bar) = Layout();
+        double pitch = bar + gap;
+        double chartTop = 2, chartBottom = ActualHeight - LabelBand, chartHeight = Math.Max(1, chartBottom - chartTop);
+        double Value(UsageTrendPoint day) => _cost ? (double)day.Cost : day.Tokens;
+        double max = 0;
+        for (int i = 0; i < _days.Count; i++) { double v = Value(_days[i]); if (v > max) max = v; }
+        if (max <= 0) max = 1;
+        EnsureRenderCache(ActualWidth, ActualHeight, gap, bar, pitch, chartBottom, chartHeight, max);
+        var fills = _cachedFills;
+        for (int i = 0; i < _days.Count; i++)
         {
-            double value = _cost ? (double)day.Cost.Amount : day.Tokens;
-            double height = peak > 0 && value > 0 ? Math.Max(2, (bottom - top) * value / peak) : 0;
-            bool unknown = _cost && day.Cost.Unpriced > 0;
-            double x = Math.Clamp(Center(index) - bar / 2, Pad, Pad + width - bar);
-            if (height > 0)
-                dc.DrawRoundedRectangle(_fill, null, new Rect(x, bottom - height, bar, height), 2, 2);
-            if (unknown)
-                dc.DrawLine(missing, new Point(x, bottom - height - 1), new Point(x + bar, bottom - height - 1));
+            var day = _days[i];
+            double x = Pad + i * pitch;
+            // While a day is under the pointer the others step back.
+            bool faded = _hot >= 0 && i != _hot;
+            if (faded) dc.PushOpacity(0.5);
+            if (_cost && day.Unpriced > 0 && day.Cost == 0)
+            {
+                // No price for any record that day: a low mark in the colour of the first application with unpriced records.
+                int first = 0;
+                for (int s = 0; s < _series.Count; s++) if (_series[s].Points[i].Unpriced > 0) { first = s; break; }
+                dc.PushOpacity(0.45);
+                dc.DrawRoundedRectangle(fills[first], null, new Rect(x, Math.Round(chartBottom - 2), bar, 2), 1, 1);
+                dc.Pop();
+            }
+            else if (Value(day) is var totalVal && totalVal > 0 && _cachedClips[i] is { } clip)
+            {
+                double height = Math.Max(2, chartHeight * (totalVal / max));
+                double top = Math.Round(chartBottom - height);
+                // The parts are cut from one rounded bar, each from the rounded edge of the sum below it, so they meet without seams.
+                dc.PushClip(clip);
+                double below = 0;
+                for (int s = 0; s < _series.Count; s++)
+                {
+                    double value = Value(_series[s].Points[i]);
+                    if (value <= 0) continue;
+                    double lower = Math.Round(chartBottom - height * below / totalVal);
+                    below += value;
+                    double upper = s == _series.Count - 1 ? top : Math.Round(chartBottom - height * below / totalVal);
+                    if (lower > upper) dc.DrawRectangle(fills[s], null, new Rect(x, upper, bar, lower - upper));
+                }
+                dc.Pop();
+            }
+            if (faded) dc.Pop();
         }
-
-        var type = new Typeface(UI.PanelFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-        FormattedText Label(int index) => new(Date(index).ToString("MM-dd", CultureInfo.InvariantCulture), CultureInfo.CurrentUICulture,
-            FlowDirection.LeftToRight, type, 10, UI.Brush(UI.Tertiary), dpi.PixelsPerDip);
-        double X(int index, FormattedText text) => Math.Clamp(Center(index) - text.Width / 2, Pad, Pad + Math.Max(0, width - text.Width));
-        var last = Label(_count - 1);
-        double lastX = X(_count - 1, last), nextX = Pad;
-        int intervals = Math.Max(1, (int)(width / (last.Width + 10)) - 1);
-        int step = Math.Max(1, (int)Math.Ceiling((_count - 1d) / intervals));
-        for (int index = 0; index < _count - 1; index += step)
-        {
-            var label = Label(index);
-            double x = X(index, label);
-            if (x < nextX || x + label.Width + 6 > lastX) continue;
-            dc.DrawText(label, new Point(x, bottom + 3));
-            nextX = x + label.Width + 6;
-        }
-        dc.DrawText(last, new Point(lastX, bottom + 3));
+        for (int i = 0; i < _cachedLabels.Count; i++) GlyphPaint.Draw(dc, _cachedLabels[i].Text, _cachedLabels[i].Position, this);
     }
 }

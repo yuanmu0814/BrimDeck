@@ -92,7 +92,7 @@ static class SystemMonitorTests
         var byMemory = ProcessSample.Folded(list, ProcessSort.Memory);
         check("Monitor folding ranks by memory", byMemory.Select(p => p.Pid).SequenceEqual([3, 1, 4]) && byMemory[1].MemoryBytes == 600);
         check("Monitor folding an empty list", ProcessSample.Folded([], ProcessSort.Cpu).Count == 0);
-        var lists = new ProcessList(byCpu, byMemory);
+        var lists = new ProcessList(byCpu, byMemory, []);
         check("Monitor process list picks the ranking", lists.Ranked(ProcessSort.Memory) == byMemory && lists.Ranked(ProcessSort.Cpu) == byCpu);
     }
 

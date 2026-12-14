@@ -18,6 +18,11 @@ internal static class AiActivityTests
         check("AI compact idle is quiet", AiActivity.Compact(AiActivitySnapshot.Empty) == "");
         check("AI compact rejects nonsensical throughput", AiActivity.Compact(value with { TotalTokensPerSecond = double.PositiveInfinity }, true) == "2 · Thinking");
         var ended = JsonSerializer.Deserialize<AiTaskRow>("""{"Id":"ended","Unread":true,"Failed":true,"Phase":"completed"}""")!;
+        check("Task status filters recognize waiting, running, finished and idle tasks",
+            AiActivity.State(ended) == ActivityFilter.Completed &&
+            AiActivity.State(ended with { Phase = "waitingForInput" }) == ActivityFilter.Waiting &&
+            AiActivity.State(ended with { Phase = "running", Failed = false }) == ActivityFilter.Running &&
+            AiActivity.State(ended with { Phase = "idle", Failed = false }) == ActivityFilter.Idle);
         var tools = value with { TotalTokensPerSecond = null, Presentation = value.Presentation! with
             { Rows = [ended with { Unread = false, Failed = false }, ended with { Phase = "running", Symbol = "terminal", Unread = false, Failed = false }] } };
         check("AI compact takes tool state from the running row, ignoring completed rows", AiActivity.Compact(tools) == "2 · 调用工具");

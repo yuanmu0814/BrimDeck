@@ -77,6 +77,7 @@ public partial class MainWindow
         _grips.Cursor = null;
         _dragHold = true; _cursorInCompact = false;
         UpdateGrips();
+        if (IsVisible && !_poweringOff && !_retiring) _host.Poll();
     }
 
     // Leaves move mode at once, the surface back where it was if it was being dragged.
@@ -84,14 +85,17 @@ public partial class MainWindow
     {
         var overlay = _moveOverlay;
         _moveOverlay = null;
-        // A panel being hidden keeps its island cleared (HideBlank); showing it again brings the island back.
-        if (overlay is not null) { overlay.Close(); if (IsVisible && !IsSuppressed) SetImmediate(HoverZone, OpacityProperty, 1d); }
-        EndMoveMode();
-        // The island goes back to the edge it was on.
+        overlay?.Close();
         if (_dockOverride is not null) { _dockOverride = null; if (overlay is not null) ApplySettings(); }
+        EndMoveMode();
+        if (overlay is not null) ShowAfterMove();
     }
 
-    // The panel opened, hid, turned into another form or became a preview: move mode gives way.
+    private void ShowAfterMove()
+    {
+        if (IsVisible && !IsSuppressed && !_hiding && !_edgeArriving && !_edgeClearing) SetImmediate(HoverZone, OpacityProperty, 1d);
+    }
+
     private bool MoveOvertaken => _expanded || _preview || ClickThrough || IsSuppressed || !IsVisible || _poweringOff || EffectiveStyle != _moveStyle || _alert is not null && _moveOverlay is null;
     private void CheckMoveOvertaken() { if (_moveArmed && MoveOvertaken) CancelMove(); }
 
@@ -188,6 +192,7 @@ public partial class MainWindow
             Settings.Dock(Collapsed.Style).OverTaskbar, Collapsed.Style == CompactStyle.Line ? Settings.LineAnchor : Settings.NotchAnchor, surface.Width, surface.Height, otherDepth, Collapsed.Shoulder, Collapsed.BottomRadius,
             Collapsed.Style == CompactStyle.Line ? surface.Y : 0, OnMonitor(_movePress));
         var overlay = new MoveOverlay(bounds, scale, start);
+        PanelLook.Set(overlay, Look);
         _moveStart = start; _moveOverlay = overlay;
         overlay.Settled += place => FinishMove(overlay, place);
         overlay.DockChanged += (edge, over) =>
@@ -222,11 +227,11 @@ public partial class MainWindow
             moved.NotchEdge = place.Edge; moved.NotchOffsetX = place.Offset;
             if (place.Anchor is { } anchor) moved.NotchAnchor = anchor;
         }
+        _app.UpdateSettingsFor(Profile, moved);
         EndMoveMode();
-        _app.UpdateSettings(moved);
         // A capsule dropped by the bottom or back at the top docks with another edge: the island comes in there once laid out
         // (FadeInOnNewEdge); otherwise it shows at once under the fading overlay.
-        if (!_edgeArriving && !_edgeClearing) SetImmediate(HoverZone, OpacityProperty, 1d);
+        ShowAfterMove();
         overlay.FadeOut();
     }
 
@@ -259,7 +264,7 @@ public partial class MainWindow
             default: moved.NotchOffsetX = Step(Settings.NotchOffsetX, along, ranges.OffsetMin, ranges.OffsetMax); break;
         }
         // At a limit nothing moves and nothing is saved, so a key held there costs nothing.
-        if (changed) _app.UpdateSettings(moved);
+        if (changed) _app.UpdateSettingsFor(Profile, moved);
     }
 
     // A double click on an end of the collapsed surface: move mode, or the auto width turned on or off (the line returns to its
@@ -271,6 +276,6 @@ public partial class MainWindow
         if (style == CompactStyle.Line) fitted.LineLength = CollapsedLimits.LineLengthDefault;
         else if (fitted.CompactAutoWidth(style)) { fitted.SetCompactWidth(style, Collapsed.Surface.Width / _scale); fitted.SetCompactAutoWidth(style, false); }
         else fitted.SetCompactAutoWidth(style, true);
-        _app.UpdateSettings(fitted);
+        _app.UpdateSettingsFor(Profile, fitted);
     }
 }

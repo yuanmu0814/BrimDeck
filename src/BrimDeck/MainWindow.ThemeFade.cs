@@ -22,14 +22,16 @@ public partial class MainWindow
 
     private void InitializeThemeFade()
     {
-        PanelTheme.Changing += BeginThemeFade;
-        Closed += (_, _) => PanelTheme.Changing -= BeginThemeFade;
+        // The main look's change fades the panel while it draws with the main look; its own look's change while it has one (UseLook).
+        void MainChanging(bool daylight) { if (_ownLook is null) BeginThemeFade(daylight); }
+        PanelTheme.Main.Changing += MainChanging;
+        Closed += (_, _) => { PanelTheme.Main.Changing -= MainChanging; if (_ownLook is not null) _ownLook.Changing -= BeginThemeFade; };
         // The pictures lie on the island's present shape only.
         IsVisibleChanged += (_, _) => { if (!IsVisible) EndThemeFade(); };
         Island.SizeChanged += (_, _) => EndThemeFade(quickly: true);
     }
 
-    // PanelTheme.Changing: the old look is still on screen, and PanelTheme.Current is still the old palette. The new one is
+    // Look.Changing: the old look is still on screen, and Look.Current is still the old palette. The new one is
     // drawn on the frames that follow.
     private void BeginThemeFade(bool daylight)
     {
@@ -42,10 +44,11 @@ public partial class MainWindow
         var material = new IslandBorder
         {
             Width = width, Height = height, CornerRadius = Island.CornerRadius, ShoulderRadius = Island.ShoulderRadius, MaterialOpacity = Island.MaterialOpacity,
+            FillOpacity = Island.FillOpacity, EdgeOpacity = Island.EdgeOpacity,
             // The brush's opacity too, whatever it is, so the copy looks exactly as the surface does.
             Background = new SolidColorBrush(_surface.Color) { Opacity = _surface.Opacity }
         };
-        PanelTheme.Dress(material, dpiScale: VisualTreeHelper.GetDpi(Island).DpiScaleX);
+        Look.Dress(material, dpiScale: VisualTreeHelper.GetDpi(Island).DpiScaleX);
         _materialFade = Fade(Picture(material, width, height), daylight ? DaylightFadeMs : ThemeFadeMs);
         // Under the content, above the island's own drawing.
         content.Children.Insert(0, _materialFade);

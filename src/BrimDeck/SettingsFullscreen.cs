@@ -288,4 +288,72 @@ public sealed partial class SettingsWindow
 
     private static string FileName(string processName, string path)
         => path.Length > 0 ? System.IO.Path.GetFileName(path) : ScreenPolicy.NormalizeName(processName) + ".exe";
+    private Button RemoveButton(string name, Action remove)
+    {
+        var button = new Button { Style = (Style)FindResource("SettingsGlyphButton"), Width = 24, Height = 26, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
+        var cross = Stroke("M 0,0 L 8,8 M 8,0 L 0,8", 8, 8, TextSecondary);
+        cross.SetBinding(Shape.StrokeProperty, new Binding("Foreground") { RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(Button), 1) });
+        button.Content = cross;
+        AutomationProperties.SetName(button, Loc.T("移除 ", "Remove ") + name);
+        button.Click += (_, _) => remove();
+        return button;
+    }
+
+    // The "Add app" button with its chevron, which opens a menu of apps.
+    private Button AddAppButton(string name, Action<Button> open)
+    {
+        var add = new Button { Style = (Style)FindResource("SettingsOutlineButton"), VerticalAlignment = VerticalAlignment.Center };
+        var content = new StackPanel { Orientation = Orientation.Horizontal };
+        content.Children.Add(new TextBlock { Text = Loc.T("添加应用", "Add app"), VerticalAlignment = VerticalAlignment.Center });
+        var chevron = Chevron(); chevron.Margin = new Thickness(6, 1, 0, -1); content.Children.Add(chevron);
+        add.Content = content;
+        AutomationProperties.SetName(add, name);
+        add.Click += (_, _) => open(add);
+        return add;
+    }
+
+    private ContextMenu AppMenu(Button anchor)
+    {
+        var menu = new ContextMenu { PlacementTarget = anchor, Placement = PlacementMode.Bottom };
+        menu.Resources["MenuSurface"] = UI.Brush(_palette.Popup);
+        // The highlighted item keeps the settings ink: the app's own (the dark panel menus') is near white, unreadable on a light hover.
+        menu.Resources["MenuInk"] = menu.Resources["MenuInkHover"] = UI.Brush(_palette.Primary);
+        menu.Resources["MenuEdge"] = UI.Brush(_palette.Border);
+        menu.Resources["MenuHover"] = UI.Brush(_palette.Dark ? "#25252B" : "#E8E9EF");
+        menu.Resources["MenuRule"] = UI.Brush(_palette.Divider);
+        return menu;
+    }
+
+    // One app in the menu: its icon, its name and, lighter, its file or id.
+    private static MenuItem AppMenuItem(string name, string detail, string path, Action add)
+    {
+        var line = new StackPanel { Orientation = Orientation.Horizontal };
+        line.Children.Add(AppIcon(path));
+        line.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
+        if (detail.Length > 0 && !string.Equals(detail, name, StringComparison.OrdinalIgnoreCase))
+            line.Children.Add(new TextBlock { Text = detail, Opacity = .55, FontSize = 11.5, Margin = new Thickness(10, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        var item = new MenuItem { Header = line, ToolTip = path.Length > 0 ? path : null };
+        AutomationProperties.SetName(item, name);
+        item.Click += (_, _) => add();
+        return item;
+    }
+
+    private void AddBrowseItem(ContextMenu menu, string title, Action<string> chosen)
+    {
+        menu.Items.Add(new Separator());
+        var browse = new MenuItem { Header = Loc.T("浏览可执行文件…", "Browse for an executable…") };
+        browse.Click += (_, _) => { if (BrowseExecutable(title) is { } path) chosen(path); };
+        menu.Items.Add(browse);
+    }
+
+    private string? BrowseExecutable(string title)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = title,
+            Filter = Loc.T("应用程序 (*.exe)|*.exe", "Applications (*.exe)|*.exe"),
+            CheckFileExists = true
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
 }

@@ -3,6 +3,7 @@ namespace BrimDeck.Core;
 public sealed record DataLocations(string ClaudeHome, string CodexHome, string CursorDatabase, string Roaming, string Local)
 {
     // ZCode resolves its data directory as ZCODE_HOME, otherwise %USERPROFILE%\.zcode.
+    public string? GrokBotDirectory { get; init; }
     public string ZCodeHome { get; init; } = "";
     // DeepSeek Harness resolves its data directory as DSH_HOME, otherwise %USERPROFILE%\.dsh; the desktop app and the local web app share it.
     public string DshHome { get; init; } = "";

@@ -18,6 +18,8 @@ try
     await PiUsageTests.Run(root, Check);
     ModelUsageTests.Run(Check);
     UsageTrendTests.Run(Check);
+    MonitorProfileTests.Run(root, Check);
+    LogClockTests.Run(root, Check);
     AntigravityUsageTests.Run(root, Check);
     await MusicTests.Run(Check);
     await AppleMusicLyricsTests.Run(root, Check);

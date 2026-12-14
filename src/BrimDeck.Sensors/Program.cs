@@ -61,6 +61,7 @@ internal sealed class SensorService : ServiceBase
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.InteractiveSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
+        var request = new byte[64];
         while (!_stop.IsCancellationRequested)
         {
             try
@@ -69,19 +70,29 @@ internal sealed class SensorService : ServiceBase
                 var waiting = pipe.WaitForConnectionAsync(_stop.Token);
                 // Asked nothing for a while: the service stops, and BrimDeck starts it again when it next wants a reading.
                 if (!waiting.Wait(TimeSpan.FromSeconds(Math.Max(1, IdleSeconds - (clock.Elapsed.TotalSeconds - lastAsked))))) { if (clock.Elapsed.TotalSeconds - lastAsked >= IdleSeconds) break; continue; }
-                var request = new byte[64];
-                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
+                bool first = true;
+                while (!_stop.IsCancellationRequested && pipe.IsConnected)
                 {
-                    timeout.CancelAfter(2000);
-                    int read = pipe.ReadAsync(request, timeout.Token).AsTask().GetAwaiter().GetResult();
-                    if (read == 0 || !Encoding.ASCII.GetString(request, 0, read).StartsWith("read", StringComparison.Ordinal)) continue;
+                    int read;
+                    using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
+                    {
+                        timeout.CancelAfter(first ? 2000 : 5000);
+                        read = pipe.ReadAsync(request, timeout.Token).AsTask().GetAwaiter().GetResult();
+                    }
+                    first = false;
+                    if (read == 0) break;
+                    string command = Encoding.ASCII.GetString(request, 0, read);
+                    bool keepAlive = command.StartsWith("read2", StringComparison.Ordinal);
+                    if (!keepAlive && !command.StartsWith("read", StringComparison.Ordinal)) break;
+                    lastAsked = clock.Elapsed.TotalSeconds;
+                    if (reader?.Status is null or SensorStatus.NoDriver && lastAsked - builtAt >= RetrySeconds) { reader?.Dispose(); reader = Reader(); builtAt = lastAsked; }
+                    string formatted = (reader?.Read(lastAsked) ?? new SensorReport(SensorStatus.Failed)).Format();
+                    var reply = Encoding.UTF8.GetBytes(keepAlive ? formatted + "\n" : formatted);
+                    pipe.Write(reply);
+                    pipe.Flush();
+                    pipe.WaitForPipeDrain();
+                    if (!keepAlive) break;
                 }
-                lastAsked = clock.Elapsed.TotalSeconds;
-                if (reader?.Status is null or SensorStatus.NoDriver && lastAsked - builtAt >= RetrySeconds) { reader?.Dispose(); reader = Reader(); builtAt = lastAsked; }
-                var reply = Encoding.UTF8.GetBytes((reader?.Read(lastAsked) ?? new SensorReport(SensorStatus.Failed)).Format());
-                pipe.Write(reply);
-                pipe.Flush();
-                pipe.WaitForPipeDrain();
             }
             catch (OperationCanceledException) { if (_stop.IsCancellationRequested) break; }
             catch (AggregateException ex) when (ex.InnerException is OperationCanceledException) { if (_stop.IsCancellationRequested) break; }

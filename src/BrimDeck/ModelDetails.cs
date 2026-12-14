@@ -17,7 +17,7 @@ public partial class MainWindow
     private ScrollViewer? _modelScroll;
     private double _modelScrollOffset;
     private Window? _detailPopup;
-    private bool _modelTrendCost;
+    private bool _modelTrendCost, _trendHourly;
     internal UsageDateRange ModelRange => _customRange ?? UsageDateRange.Recent(_days, DateTime.Today);
 
     private Button DetailLink(UIElement content, string name, Action click)
@@ -43,7 +43,7 @@ public partial class MainWindow
         _modelApps.Clear(); _modelApps.Add(provider);
         _knownModelApps.Clear(); _knownModelApps.UnionWith(Settings.StatisticsProviders);
         _usageHandover = _details ? Handover.Dissolve : Handover.Forward;
-        _customRange = null; _historyStart = null; _days = days; _details = true;
+        _customRange = null; _historyStart = null; _days = days; _trendHourly = days == 1; _details = true;
         ResetModelScroll(); RenderUsage();
     }
 
@@ -57,12 +57,12 @@ public partial class MainWindow
     internal void SelectModelPeriod(int days)
     {
         _ = UsageDateRange.Recent(days, DateTime.Today);
-        _days = days; _customRange = null; _historyStart = null; _usageHandover = Handover.Dissolve; ResetModelScroll(); RenderUsage();
+        _days = days; _trendHourly = days == 1; _customRange = null; _historyStart = null; _usageHandover = Handover.Dissolve; ResetModelScroll(); RenderUsage();
     }
     internal void SelectModelRange(UsageDateRange range)
     {
         if (range.End > DateTime.Today) throw new ArgumentException(Loc.T("结束日期不能晚于今天。", "The end date cannot be later than today."));
-        _customRange = range; _usageHandover = Handover.Dissolve; ResetModelScroll();
+        _customRange = range; _trendHourly = range.Start == range.End; _usageHandover = Handover.Dissolve; ResetModelScroll();
         // The logs are read back only as far as the range shown needs: a later range lets the next refresh drop what is before it.
         var earliest = _historyStart ?? DateTime.Today.AddDays(-29);
         _historyStart = range.Start < DateTime.Today.AddDays(-29) ? range.Start : null;
@@ -449,13 +449,19 @@ public partial class MainWindow
 
     private FrameworkElement ModelTrendChart(ModelUsageResult result, UsageDateRange range, bool tiny, double viewport)
     {
-        var days = UsageTrend.Days(result.Entries, range, _app.Prices.Summarize);
-        string color = _modelApps.Count == 1 ? StatisticsTheme(_modelApps.Single()) : UI.Accent;
+        var now = DateTime.Now;
+        var series = Settings.StatisticsProviders.Where(_modelApps.Contains).Select(id =>
+            new UsageTrendSeries(AppPresets.Name(id), StatisticsTheme(id), UsageTrend.Points(
+                result.Rows.Where(row => row.Provider == id).SelectMany(row => row.Entries), range, _trendHourly,
+                entries => _app.Prices.Summarize(entries), now))).ToList();
+        var totals = UsageTrend.Sum([.. series.Select(s => s.Points)]);
+        var (peakTokens, peakCost, unpriced) = UsageTrend.Peak(totals);
         int buttonHeight = tiny ? 18 : 20;
         double headingGap = tiny ? 1 : 3, top = tiny ? 2 : 5, bottom = tiny ? 2 : 8;
         // Reserve the header, toggle border and separator before sizing the chart for a compact viewport.
         double plotHeight = Math.Clamp(viewport - buttonHeight - headingGap - top - bottom - 4, 26, tiny ? 53 : 84);
-        var graph = new UsageTrendGraph(range, days, color, result.IncompleteProviders.Count > 0, plotHeight);
+        var graph = new UsageTrendGraph(series, totals, _modelTrendCost, _trendHourly) { Height = plotHeight };
+        AutomationProperties.SetAutomationId(graph, "model-usage-trend-graph");
         var heading = new Grid { Margin = new Thickness(0, 0, 0, headingGap) };
         heading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         heading.ColumnDefinitions.Add(new ColumnDefinition());
@@ -468,27 +474,37 @@ public partial class MainWindow
         Grid.SetColumn(peak, 1);
         heading.Children.Add(peak);
 
-        Button tokenButton = null!, costButton = null!;
-        void SelectMetric(bool cost)
+        var high = _modelTrendCost ? UI.Cost(new(peakCost, totals.Any(t => t.Known) ? 1 : 0, 0, unpriced))
+            : UI.Number(peakTokens) + " Token";
+        peak.Text = (_trendHourly ? Loc.T("小时峰值 ", "Peak hour ") : Loc.T("单日峰值 ", "Peak day ")) + high
+            + (result.IncompleteProviders.Count > 0 ? Loc.T(" · 部分数据", " · Partial") : "");
+        peak.ToolTip = peak.Text;
+        AutomationProperties.SetName(graph, title.Text + " " + peak.Text);
+        Border Pair(bool second, string firstText, string secondText, string firstId, string secondId, Action<bool> select)
         {
-            _modelTrendCost = cost;
-            graph.SetMetric(cost);
-            peak.Text = graph.PeakText;
-            peak.ToolTip = peak.Text;
-            tokenButton.Tag = cost ? null : "Selected";
-            costButton.Tag = cost ? "Selected" : null;
-            AutomationProperties.SetItemStatus(tokenButton, cost ? "" : Loc.T("已选中", "Selected"));
-            AutomationProperties.SetItemStatus(costButton, cost ? Loc.T("已选中", "Selected") : "");
+            Button Option(string text, string id, bool value)
+            {
+                var button = ModelAction(text, text, () =>
+                {
+                    if (value == second) return;
+                    select(value); _usageHandover = Handover.None; _usageBuilt = null; RenderUsage();
+                }, style: "SegmentButton", height: buttonHeight, toolTip: false);
+                button.Padding = new Thickness(6, 0, 6, 0);
+                button.Tag = value == second ? "Selected" : null;
+                AutomationProperties.SetAutomationId(button, "model-trend-" + id);
+                AutomationProperties.SetItemStatus(button, value == second ? Loc.T("已选中", "Selected") : "");
+                return button;
+            }
+            return new Border { Child = new StackPanel { Orientation = Orientation.Horizontal, Children =
+                { Option(firstText, firstId, false), Option(secondText, secondId, true) } },
+                Background = UI.Brush(UI.Fill), CornerRadius = new CornerRadius(PanelTheme.Corner(6)), Padding = new Thickness(1) };
         }
-        tokenButton = ModelAction(Loc.T("Token", "Tokens"), Loc.T("按 Token 显示", "Show tokens"), () => SelectMetric(false), style: "SegmentButton", height: buttonHeight, toolTip: false);
-        costButton = ModelAction(Loc.T("费用", "Cost"), Loc.T("按费用显示", "Show cost"), () => SelectMetric(true), style: "SegmentButton", height: buttonHeight, toolTip: false);
-        AutomationProperties.SetAutomationId(tokenButton, "model-trend-tokens");
-        AutomationProperties.SetAutomationId(costButton, "model-trend-cost");
-        var toggle = new Border { Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { tokenButton, costButton } },
-            Background = UI.Brush(UI.Fill), CornerRadius = new CornerRadius(PanelTheme.Corner(6)), Padding = new Thickness(1) };
-        Grid.SetColumn(toggle, 2);
-        heading.Children.Add(toggle);
-        SelectMetric(_modelTrendCost);
+        var byTime = Pair(_trendHourly, Loc.T("天", "Day"), Loc.T("小时", "Hour"), "day", "hour", hourly => _trendHourly = hourly);
+        var byValue = Pair(_modelTrendCost, Loc.T("Token", "Tokens"), Loc.T("费用", "Cost"), "tokens", "cost", cost => _modelTrendCost = cost);
+        byTime.Margin = new Thickness(0, 0, 6, 0);
+        var toggles = new StackPanel { Orientation = Orientation.Horizontal, Children = { byTime, byValue } };
+        Grid.SetColumn(toggles, 2);
+        heading.Children.Add(toggles);
 
         var block = new StackPanel { Children = { heading, graph } };
         return new Border { Child = block, BorderBrush = UI.Brush(UI.Hairline), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(3, top, 3, bottom) };

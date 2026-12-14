@@ -54,6 +54,16 @@ public static class MediaRouting
         CanNext = primary.CanNext || controls?.CanNext == true
     };
 
+    // Whether NetEase's SMTC session may supply the song. The two writers update independently: a session
+    // often reports the skipped-to song before the log writes its own track event, and just as often lags
+    // behind while the log already plays it. Preferring the session whenever the two disagree therefore
+    // swapped the panel to a neighbouring song (with its artwork and a fresh lyric lookup) until the other
+    // side caught up. Only a session on the log's own song, or one that is all the log has (no song yet),
+    // is used; otherwise the log's song stays on screen.
+    public static bool PreferSession(MediaTrack log, MediaTrack? system) =>
+        system is not null && !string.IsNullOrWhiteSpace(system.Title)
+        && (LogMatchesSession(log, system) || string.IsNullOrWhiteSpace(log.Title));
+
     // NetEase without full control, with its SMTC switched on: the session reports a skip about 60 ms
     // after it happens (measured in the player's own log), so it supplies the song, its artwork and its
     // state. The log still supplies what the session lacks for the same song: its id, album, timeline and
@@ -115,6 +125,54 @@ public static class MediaRouting
         }
         var middle = earliest + (latest - earliest) / 2;
         return (read with { ReportedPosition = read.Start + (read.PositionAt - middle) }, new(read, earliest, latest));
+    }
+
+    // Apple Music reports a pause right after its position is changed and plays on half a second later (measured: Paused
+    // 80 ms after the seek, Playing again 500 ms after that). Within SeekSettle of a seek BrimDeck made, a pause read while
+    // the same song was playing is that pause, and the playing track is kept; a real pause shows once the time is over.
+    public readonly record struct AudioSessionCandidate(uint ProcessId, string ProcessName, bool Active, float Peak = 0)
+    {
+        public bool Sounds => Peak > SoundingPeak;
+    }
+    // A session's peak meter above this is taken as sound (NaN is not).
+    public const float SoundingPeak = 0.005f;
+
+    // The process whose sound is captured: one that sounds, then one that is active, then the process the player's sound is
+    // known to come from (MediaAppTarget.ProcessName: AMPLibraryAgent for Apple Music, not its window's AppleMusic), in that
+    // order; the first listed among equals. Null when there is none.
+    public static uint? PickAudioSession(IReadOnlyList<AudioSessionCandidate> sessions, string preferredProcess)
+    {
+        int Rank(AudioSessionCandidate s) => (s.Sounds ? 4 : 0) + (s.Active ? 2 : 0)
+            + (preferredProcess.Length > 0 && string.Equals(s.ProcessName, preferredProcess, StringComparison.OrdinalIgnoreCase) ? 1 : 0);
+        uint? best = null; int bestRank = -1;
+        foreach (var s in sessions)
+            if (Rank(s) is var rank && rank > bestRank) { best = s.ProcessId; bestRank = rank; }
+        return best;
+    }
+
+    public enum AudioCaptureAction { Keep, Switch, FallbackToPeak }
+    // Unreadable: the captured process's own session sounds while its capture hears nothing, so capturing it again would not help.
+    public readonly record struct SilentCaptureDecision(AudioCaptureAction Action, uint? ProcessId = null, bool Unreadable = false);
+
+    // What the level meter does while the capture hears nothing (captured null: the session peaks drive the bars). A session
+    // that sounds in another process not found unreadable before is captured instead, so a sound that comes from a process other
+    // than the one chosen (or from a session opened later) is found. When only the captured process or unreadable ones sound,
+    // the session peaks drive the bars. When nothing sounds (paused, or between songs) the capture stays.
+    public static SilentCaptureDecision EvaluateSilentCapture(IReadOnlyList<AudioSessionCandidate> sessions, uint? captured, IReadOnlySet<uint> unreadable,
+        string preferredProcess)
+    {
+        bool capturedSounds = false, sounds = false;
+        var others = new List<AudioSessionCandidate>();
+        foreach (var s in sessions)
+        {
+            if (!s.Sounds) continue;
+            sounds = true;
+            if (s.ProcessId == captured) capturedSounds = true;
+            else if (!unreadable.Contains(s.ProcessId)) others.Add(s);
+        }
+        if (PickAudioSession(others, preferredProcess) is { } next) return new(AudioCaptureAction.Switch, next, capturedSounds);
+        if (sounds && captured is not null) return new(AudioCaptureAction.FallbackToPeak, null, capturedSounds);
+        return new(AudioCaptureAction.Keep);
     }
 
     // Apple Music reports a pause right after its position is changed and plays on half a second later (measured: Paused

@@ -256,7 +256,7 @@ static class PowerTests
     {
         var table = CompactMonitor.Normalize(null);
         check("Readings: Power and Charge precede the frame rate and fans, hidden",
-            table.Select(reading => reading.Item).TakeLast(4).SequenceEqual([CompactMonitorItems.Power, CompactMonitorItems.Charge, CompactMonitorItems.Frames, CompactMonitorItems.Fans]) && table.Where(reading => reading.Item is CompactMonitorItems.Power or CompactMonitorItems.Charge).All(reading => !reading.Visible));
+            table.Select(reading => reading.Item).TakeLast(6).SequenceEqual([CompactMonitorItems.Power, CompactMonitorItems.Charge, CompactMonitorItems.Frames, CompactMonitorItems.Fans, CompactMonitorItems.DownloadTotal, CompactMonitorItems.UploadTotal]) && table.Where(reading => reading.Item is CompactMonitorItems.Power or CompactMonitorItems.Charge).All(reading => !reading.Visible));
         check("Readings: they leave a short row early, after the frame rate, the machine's battery after the drives", CompactMonitor.LeaveOrder.Take(4).SequenceEqual([CompactMonitorItems.Frames, CompactMonitorItems.Power, CompactMonitorItems.Storage, CompactMonitorItems.Charge]) && CompactMonitor.LeaveOrder.Count == CompactMonitor.Order.Count);
 
         // Full turns the new readings on, Brief turns them off.

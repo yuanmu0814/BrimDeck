@@ -80,8 +80,10 @@ public sealed class WindowsHost : IDisposable
     private readonly Func<Rect?> _island;
     private string _raisedName = "", _raisedPath = "";
     private ScreenContext _raisedKind = ScreenContext.Desktop;
-    private void Poll()
+    internal Func<bool>? HoldContext { get; set; }
+    internal void Poll()
     {
+        if (HoldContext?.Invoke() == true) return;
         var context = DetectNow();
         var change = ScreenPolicy.WhatChanged(context, _resolvedName, _resolvedPath, Current, _raisedName, _raisedPath);
         if (change == ScreenPolicy.ForegroundChange.None) { WatchOrder(_window()); return; }
@@ -209,7 +211,7 @@ public sealed class WindowsHost : IDisposable
     {
         try
         {
-            var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BrimDeck", "zorder.log");
+            var file = Path.Combine(BrimDeck.Core.LocalDataFolder.Current.Root, "zorder.log");
             var folder = Path.GetDirectoryName(file);
             if (folder is { Length: > 0 }) Directory.CreateDirectory(folder);
             if (File.Exists(file) && new FileInfo(file).Length >= OrderLogLimit)
@@ -226,6 +228,7 @@ public sealed class WindowsHost : IDisposable
     // The context right now, without raising ContextChanged; a caller applies it itself, for instance at startup.
     public ScreenContext DetectNow()
     {
+        if (HoldContext?.Invoke() == true) return Current;
         var context = Detect(_monitor());
         // A background full screen is answered for by the window behind the foreground one; every other context by the
         // foreground app the detection has just read.

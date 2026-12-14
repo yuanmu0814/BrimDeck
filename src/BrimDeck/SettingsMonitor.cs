@@ -21,9 +21,9 @@ public sealed partial class SettingsWindow
     {
         bool syncing = false;
         var refresh = new List<Action>();
-        _refreshReadings = null;
+        _refreshReadings = null; _refreshExpanded = null;
         // Shows what the settings hold in place: the colors, the preset they match, and the readings' colors in the table.
-        void Refresh() { syncing = true; try { foreach (var update in refresh) update(); } finally { syncing = false; } _refreshReadings?.Invoke(); }
+        void Refresh() { syncing = true; try { foreach (var update in refresh) update(); } finally { syncing = false; } _refreshReadings?.Invoke(); _refreshExpanded?.Invoke(); }
         // A color per reading, four to a row.
         var roles = KeepPreview(new UniformGrid { Columns = 4, Width = Loc.IsEnglish ? 600 : 440, Margin = new Thickness(0, 6, 0, 6) });
         foreach (var role in Enum.GetValues<MonitorRole>()) roles.Children.Add(SwatchCell(RoleName(role), RoleHelp(role), () => RoleSwatch(role, Refresh), refresh));
@@ -35,10 +35,10 @@ public sealed partial class SettingsWindow
         foreach (var palette in Enum.GetValues<MonitorPalette>().Where(palette => palette != MonitorPalette.Custom))
         {
             var colors = MonitorThemeColors.For(palette, S.MonitorCustomColors);
-            var content = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            var dots = new StackPanel { Orientation = Orientation.Horizontal };
             foreach (var color in new[] { colors.Performance, colors.Memory, colors.Gpu })
-                content.Children.Add(new Ellipse { Width = 7, Height = 7, Fill = UI.Brush(color), Margin = new Thickness(0, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center });
-            content.Children.Add(new TextBlock { Text = MonitorColors.Name(palette), Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+                dots.Children.Add(new Ellipse { Width = 7, Height = 7, Fill = UI.Brush(color), Margin = new Thickness(0, 0, 3, 0) });
+            var content = new MarkedLine(dots, new BrowserLabel { Text = MonitorColors.Name(palette) }, 3);
             string help = palette == MonitorPalette.Theme
                 ? Loc.T("使用当前面板主题的颜色，切换主题时随之改变。", "Takes the colors of the panel theme in use, and changes with it.")
                 : Loc.T($"将各项颜色设为“{MonitorColors.Name(palette)}”配色。", $"Sets every color to the {MonitorColors.Name(palette)} scheme.");
@@ -57,41 +57,49 @@ public sealed partial class SettingsWindow
         Refresh();
         // The options stay available while the page is off, so they can be set before it is shown.
         SectionTitle(Loc.T("通用", "General"));
+        string matrixTitle = Loc.T("点阵每行核心数", "Cores per matrix row");
+        var matrixCount = NumericControls(matrixTitle, S.CoreMatrixColumns, 0, CoreMatrix.MaxPreferredColumns, 1, "",
+            v => Resize(s => s.CoreMatrixColumns = (int)v, DeckPage.Monitor)).Number;
         Group(Row(Loc.T("各项颜色", "Reading colors"), roles),
             QuickRow(Loc.T("快捷预设", "Presets"), presets),
-            GpuChoiceRow(), UsbTemperatureRow());
+            GpuChoiceRow(), UsbTemperatureRow(),
+            Toggle(Loc.T("显示风扇", "Show fans"), S.MonitorFans, v => Resize(s => s.MonitorFans = v, DeckPage.Monitor), keepPreview: true),
+            SliderRow(Loc.T("风扇最大转速", "Maximum fan speed"), S.FanMaximumRpm, 1000, 15000, 50, "RPM", value => Change(s => s.FanMaximumRpm = (int)value)),
+            MusicChoice(Loc.T("核心显示", "Core display"), S.CoreDisplay,
+                [(CoreDisplay.Auto, Loc.T("自动", "Auto")), (CoreDisplay.Columns, Loc.T("柱状", "Columns")), (CoreDisplay.Matrix, Loc.T("点阵", "Dot matrix"))],
+                v => Change(s => s.CoreDisplay = v), keepPreview: true,
+                help: Loc.T("自动：核心较少时用柱状，柱子多到看不清时用点阵。",
+                    "Auto: columns while there are few cores, the dot matrix when there are too many columns to read.")),
+            Row(matrixTitle, KeepPreview(matrixCount),
+                help: () => Loc.T("0 为自动。仅影响点阵。空间不足时自动排列，保留保存的设置。",
+                    "0 for automatic. Applies to the dot matrix. Tight spaces use automatic layout and keep the saved choice.")),
+            MusicChoice(Loc.T("流量统计时长", "Traffic period"), S.MonitorTrafficPeriod,
+                [(TrafficPeriod.Today, TrafficPeriods.Name(TrafficPeriod.Today)), (TrafficPeriod.Day, TrafficPeriods.Name(TrafficPeriod.Day)),
+                    (TrafficPeriod.Week, TrafficPeriods.Name(TrafficPeriod.Week)), (TrafficPeriod.Month, TrafficPeriods.Name(TrafficPeriod.Month))],
+                v => Change(s => s.MonitorTrafficPeriod = v),
+                help: Loc.T("与 Windows 流量统计一致，最近的流量稍后计入。当天从 0 点算起。",
+                    "Matches Windows' data usage; recent traffic is counted a little later. Today counts from midnight.")),
+            MusicChoice(Loc.T("内存与硬盘", "Memory and drives"), S.MonitorShowFree,
+                [(false, Loc.T("已用", "Used")), (true, Loc.T("剩余", "Free"))],
+                v => Change(s => s.MonitorShowFree = v), keepPreview: true,
+                help: Loc.T("收起与展开时都适用。", "Applies collapsed and expanded.")));
         CompactMonitorOptions();
         SectionTitle(Loc.T("展开时", "When expanded"));
-        // The choices that show themselves on the monitor page keep its preview open, so switching between them does not collapse it first.
-        Group(MusicChoice(Loc.T("主视图", "Large gauge"), S.MonitorMain, [(MonitorMain.Cpu, "CPU"), (MonitorMain.Gpu, "GPU")], v => Resize(s => s.MonitorMain = v, DeckPage.Monitor), keepPreview: true),
-            MusicChoice(Loc.T("刷新间隔", "Update interval"), S.MonitorInterval, [(1, Loc.T("1 秒", "1 s")), (2, Loc.T("2 秒", "2 s"))], v => Change(s => s.MonitorInterval = v)),
-            MusicChoice(Loc.T("进程行", "Process rows"), S.MonitorProcessView,
-                [(MonitorProcessView.Auto, Loc.T("自动", "Auto")), (MonitorProcessView.Compact, Loc.T("简略", "Compact")), (MonitorProcessView.Detailed, Loc.T("详细", "Detailed"))],
-                v => Resize(s => s.MonitorProcessView = v, DeckPage.Monitor), keepPreview: true),
-            Toggle(Loc.T("显示进程列表", "Show the process list"), S.MonitorProcesses, v => Resize(s => s.MonitorProcesses = v, DeckPage.Monitor),
-                help:
-                Loc.T("按 CPU 或内存列出占用最高的应用。", "Lists the apps using the most CPU or memory."),
-                keepPreview: true),
-            Toggle(Loc.T("显示硬盘", "Show drives"), S.MonitorStorage, v => Resize(s => s.MonitorStorage = v, DeckPage.Monitor),
-                help:
-                Loc.T("包含内置硬盘、USB 移动硬盘和 U 盘；不含网络盘和光驱。", "Includes internal drives, USB disks and USB sticks; network and optical drives are not included."),
-                keepPreview: true),
-            Toggle(Loc.T("显示功耗与电池", "Show power and battery"), S.MonitorPower, v => Resize(s => s.MonitorPower = v, DeckPage.Monitor),
-                help:
-                Loc.T("在硬盘下方显示整机功耗和本机电池。只在面板展开到系统监控页时读取。",
-                    "Shows system power and this PC's battery under the drives. Read only while the panel is open on the system monitor page."),
-                keepPreview: true),
-            WithFrameAccess(Toggle(Loc.T("显示帧率", "Show the frame rate"), S.MonitorFrames, v => { Resize(s => s.MonitorFrames = v, DeckPage.Monitor); if (v) AskFrameAccess(); else FrameAccessChanged?.Invoke(); },
-                help:
-                Loc.T("在网速下方显示前台程序的帧率、程序名称和所在显示器的刷新率；前台程序不在绘制时，显示最近一个在绘制的程序。只在面板展开到系统监控页时读取。首次开启时需要授权。",
-                    "Shows the frame rate of the program in front under the network rates, with its name and its display's refresh rate; while it draws nothing, the last program that did. Read only while the panel is open on the system monitor page. Needs permission the first time."),
-                keepPreview: true), () => S.MonitorFrames && !Reading(S, CompactMonitorItems.Frames).Visible),
-            Toggle(Loc.T("显示风扇", "Show fans"), S.MonitorFans, v => Resize(s => s.MonitorFans = v, DeckPage.Monitor), keepPreview: true),
-            WithSensorStops(Toggle(Loc.T("显示温度", "Show temperatures"), S.MonitorTemperatures, v => Resize(s => s.MonitorTemperatures = v, DeckPage.Monitor),
-                help:
-                Loc.T("读不到的温度不显示。CPU 温度由主板固件提供，许多电脑没有这项数据；有的电脑读到的是主板的温度，不是 CPU 本身的温度。",
-                    "Temperatures that cannot be read are not shown. The CPU temperature comes from the motherboard firmware. Many PCs do not provide it, and on some it is the motherboard's temperature rather than the CPU's."),
-                keepPreview: true)));
+        // What the page shows (chips, the temperatures among them, and a sketch of the page whose blocks are dragged to order it), then
+        // how the process list looks; how often the readings are taken follows the memory mode (MemoryPlan.ReadingSeconds). The
+        // frame rate's permission note and the stopped sensors' notes
+        // stay under the chips. Which of the CPU and the GPU is large is chosen on the page, by clicking the small one. The choices
+        // that show themselves on the monitor page keep its preview open, so switching between them does not collapse it first.
+        var (chips, sketch) = ExpandedOptions();
+        Group(WithSensorStops(WithFrameAccess(chips, () =>
+            (S.ExpandedCustomCards && S.ExpandedGridTiles is { } tiles
+                ? tiles.Any(tile => tile.Item == ExpandedItem.Frames) : ExpandedOf(S, ExpandedItem.Frames).Visible)
+            && !Reading(S, CompactMonitorItems.Frames).Visible)), sketch);
+        SectionTitle(Loc.T("来源", "Sources"));
+        Group(MusicChoice(Loc.T("显卡占用率", "GPU usage"), S.MonitorGpuUsage,
+            [(GpuUsageSource.Driver, Loc.T("显卡驱动", "GPU driver")), (GpuUsageSource.Windows, "Windows")], v => Change(s => s.MonitorGpuUsage = v),
+            help: Loc.T("显卡驱动：与 nvidia-smi、HWiNFO 一致；驱动没有读数时使用 Windows。Windows：与任务管理器一致，驱动读数不正确时选择。",
+                "GPU driver: matches nvidia-smi and HWiNFO; Windows is used where the driver gives no reading. Windows: matches Task Manager; choose it when the driver's reading is wrong.")));
     }
 
     private FrameworkElement UsbTemperatureRow()
@@ -409,15 +417,11 @@ public sealed partial class SettingsWindow
         var levels = KeepPreview(new UniformGrid { Columns = 2, Width = Loc.IsEnglish ? 300 : 220, Margin = new Thickness(0, 6, 0, 6) });
         foreach (var level in new[] { MemoryLevel.Elevated, MemoryLevel.Critical })
             levels.Children.Add(SwatchCell(LevelName(level), LevelHelp(level), () => LevelSwatch(level, Refresh), refresh, info: true));
-        var status = Row(Loc.T("状态颜色", "Level colors"), levels, help: () => Loc.T("用于收起时的读数；展开时只有温度会变色，占用不变色。",
-            "Used by the collapsed readings; on the expanded page only temperatures change color, usage does not."));
-        // How the dials and the core columns move to a new reading; the figures always take it at once.
-        var smoothing = MusicChoice(Loc.T("平滑过渡", "Smoothing"), S.CompactSmoothing,
-            [(CompactSmoothing.Off, Loc.T("不平滑", "Off")), (CompactSmoothing.Ten, Loc.T("10 帧", "10 fps")), (CompactSmoothing.Thirty, Loc.T("30 帧", "30 fps"))],
-            v => Change(s => s.CompactSmoothing = v));
+        var status = Row(Loc.T("状态颜色", "Level colors"), levels, help: () => Loc.T("用于收起时的读数；展开时只有温度和点阵里的核心会变色，其余占用不变色。",
+            "Used by the collapsed readings; on the expanded page only temperatures and the cores of the dot matrix change color, other usage does not."));
+        // How the dials and the core columns move to a new reading follows the memory mode (MemoryPlan.Smoothing).
         Refresh();
-        Group(WithFrameAccess(table, () => Reading(S, CompactMonitorItems.Frames).Visible), quick,
-            SliderRow(Loc.T("风扇最大转速", "Maximum fan speed"), S.FanMaximumRpm, 1000, 15000, 50, "RPM", value => Change(s => s.FanMaximumRpm = (int)value)), status, smoothing);
+        Group(WithFrameAccess(table, () => Reading(S, CompactMonitorItems.Frames).Visible), quick, status);
     }
 
     private static Grid ReadingColumns()
@@ -440,8 +444,8 @@ public sealed partial class SettingsWindow
         // The memory commit charge is always named: by its own threshold where it differs from the shares', else as part of memory.
         bool apart = commit != share;
         double cpu = critical ? Temperatures.CpuCritical : Temperatures.CpuWarning, gpu = critical ? Temperatures.GpuCritical : Temperatures.GpuWarning;
-        return Loc.T($"占用达到 {share * 100:0}%{(apart ? $"（内存提交量为 {commit * 100:0}%）" : "（内存包括内存提交量）")}、网速达到 {rate:0} MB/s，或 CPU 温度达到 {cpu:0} °C、GPU 温度达到 {gpu:0} °C 时的颜色；硬盘按其自身报告的{(critical ? "临界" : "警告")}温度。",
-            $"The color when usage reaches {share * 100:0}%{(apart ? $" ({commit * 100:0}% for the memory commit charge)" : " (for memory, including the commit charge)")}, the network rate reaches {rate:0} MB/s, or the CPU temperature reaches {cpu:0} °C and the GPU's {gpu:0} °C; drives by the {(critical ? "critical" : "warning")} temperature they report.");
+        return Loc.T($"占用达到 {share * 100:0}%{(apart ? $"（内存提交量为 {commit * 100:0}%）" : "（内存包括内存提交量）")}、网速达到 {rate:0} MB/s，或 CPU 温度达到 {cpu:0}°C、GPU 温度达到 {gpu:0}°C 时的颜色；硬盘按其自身报告的{(critical ? "临界" : "警告")}温度。",
+            $"The color when usage reaches {share * 100:0}%{(apart ? $" ({commit * 100:0}% for the memory commit charge)" : " (for memory, including the commit charge)")}, the network rate reaches {rate:0} MB/s, or the CPU temperature reaches {cpu:0}°C and the GPU's {gpu:0}°C; drives by the {(critical ? "critical" : "warning")} temperature they report.");
     }
 
     private const double ReadingDot = 10;
@@ -450,8 +454,10 @@ public sealed partial class SettingsWindow
     {
         CompactMonitorItems.Columns => Loc.T("核心柱", "Core columns"), CompactMonitorItems.Memory => Loc.T("内存", "Memory"), CompactMonitorItems.Gpu => "GPU",
         CompactMonitorItems.Download => Loc.T("下载", "Download"), CompactMonitorItems.Upload => Loc.T("上传", "Upload"),
+        CompactMonitorItems.DownloadTotal => Loc.T("累计下载", "Downloaded"), CompactMonitorItems.UploadTotal => Loc.T("累计上传", "Uploaded"),
         CompactMonitorItems.Storage => Loc.T("硬盘", "Drives"), CompactMonitorItems.Power => Loc.T("整机功耗", "System power"),
-        CompactMonitorItems.Charge => Loc.T("本机电池", "This PC's battery"), CompactMonitorItems.Frames => Loc.T("帧率", "Frame rate"), CompactMonitorItems.Fans => Loc.T("风扇", "Fans"), _ => "CPU"
+        CompactMonitorItems.Charge => Loc.T("本机电池", "This PC's battery"), CompactMonitorItems.Frames => Loc.T("帧率", "Frame rate"), CompactMonitorItems.Fans => Loc.T("风扇", "Fans"),
+        CompactMonitorItems.Battery => Loc.T("设备电量", "Device batteries"), _ => "CPU"
     };
     private static CompactReading Reading(DeckSettings settings, CompactMonitorItems item) => settings.CompactReadings.First(reading => reading.Item == item);
 
@@ -462,9 +468,26 @@ public sealed partial class SettingsWindow
         var row = ReadingColumns();
         var handle = new GripHandle { Width = 22, Background = Brushes.Transparent, Cursor = Cursors.SizeAll, HorizontalAlignment = HorizontalAlignment.Left, Child = Grip(TextTertiary) };
         row.Children.Add(handle);
-        var label = TextLine(name, 13, TextPrimary); label.VerticalAlignment = VerticalAlignment.Center; label.Margin = new Thickness(6, 0, 6, 0);
-        Grid.SetColumn(label, 2); row.Children.Add(label);
+        // The reading's colors in the normal state as the scheme gives them, one per channel (the core columns: one per kind of
+        // core). They are set under "各项颜色", so they only show here.
+        var dots = new StackPanel { Orientation = Orientation.Horizontal, Width = row.ColumnDefinitions[1].Width.Value, Background = Brushes.Transparent,
+            ToolTip = Loc.T("颜色在上方“各项颜色”中设置。", "Set under Reading colors above.") };
+        var fills = Enumerable.Range(0, CompactMonitor.Channels(item)).Select(channel =>
+            new Ellipse { Width = ReadingDot, Height = ReadingDot, Margin = new Thickness(channel == 0 ? 0 : 3, 0, 0, 0) }).ToArray();
+        foreach (var fill in fills) dots.Children.Add(fill);
+        refresh.Add(() =>
+        {
+            var colors = MonitorThemeColors.For(S);
+            for (int channel = 0; channel < fills.Length; channel++) fills[channel].Fill = UI.Brush(RoleColor(colors, CompactMonitor.Role(item, channel)));
+        });
+        var readingName = new MarkedLine(dots, TextLine(name, 13, TextPrimary), 6) { Margin = new Thickness(0, 0, 6, 0) };
+        Grid.SetColumn(readingName, 1); Grid.SetColumnSpan(readingName, 2); row.Children.Add(readingName);
         // CPU, GPU and the drives choose what they show in a menu at the right of their name.
+        if (item == CompactMonitorItems.Fans)
+        {
+            var menu = FansFigureMenu(refresh, edit);
+            Grid.SetColumn(menu, 2); row.Children.Add(menu);
+        }
         if (CompactFigures.Has(item))
         {
             var menu = FiguresMenu(item, refresh, edit);
@@ -476,40 +499,24 @@ public sealed partial class SettingsWindow
             var menu = FramesPartsMenu(refresh, edit);
             Grid.SetColumn(menu, 2); row.Children.Add(menu);
         }
-        if (item == CompactMonitorItems.Fans)
-        {
-            var menu = FansFigureMenu(refresh, edit);
-            Grid.SetColumn(menu, 2); row.Children.Add(menu);
-        }
-        // The reading's colors in the normal state as the scheme gives them, one per channel (the core columns: one per kind of
-        // core). They are set under "各项颜色", so they only show here.
-        var dots = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Background = Brushes.Transparent,
-            ToolTip = Loc.T("颜色在上方“各项颜色”中设置。", "Set under Reading colors above.") };
-        var fills = Enumerable.Range(0, CompactMonitor.Channels(item)).Select(channel =>
-            new Ellipse { Width = ReadingDot, Height = ReadingDot, Margin = new Thickness(channel == 0 ? 0 : 3, 0, 0, 0) }).ToArray();
-        foreach (var fill in fills) dots.Children.Add(fill);
-        refresh.Add(() =>
-        {
-            var colors = MonitorThemeColors.For(S);
-            for (int channel = 0; channel < fills.Length; channel++) fills[channel].Fill = UI.Brush(RoleColor(colors, CompactMonitor.Role(item, channel)));
-        });
-        Grid.SetColumn(dots, 1); row.Children.Add(dots);
 
-        // The figure switch is for the rings only; the core columns (no figure) and the rates (always text) show it off and dimmed.
-        bool choice = CompactMonitor.HasValueChoice(item);
+        // The figure switch is for the rings and the drives (off, their boxes alone); the core columns (no figure) and the rates (always
+        // text) show it off and dimmed.
+        bool choice = CompactMonitor.HasValueChoice(item) || item == CompactMonitorItems.Storage;
         var value = new CheckBox { Style = (Style)FindResource("SettingsToggle"), Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center, IsEnabled = choice, IsChecked = item is CompactMonitorItems.Download or CompactMonitorItems.Upload or CompactMonitorItems.Storage or CompactMonitorItems.Power or CompactMonitorItems.Charge or CompactMonitorItems.Frames };
+            VerticalAlignment = VerticalAlignment.Center, IsEnabled = choice, IsChecked = item is CompactMonitorItems.Download or CompactMonitorItems.Upload or CompactMonitorItems.DownloadTotal or CompactMonitorItems.UploadTotal or CompactMonitorItems.Power or CompactMonitorItems.Charge or CompactMonitorItems.Battery or CompactMonitorItems.Frames };
         AutomationProperties.SetName(value, Loc.T("显示数值 ", "Show figure ") + name);
         if (!choice)
         {
             value.ToolTip = item switch
             {
                 CompactMonitorItems.Columns => Loc.T("核心柱没有数值。", "The core columns have no figure."),
-                CompactMonitorItems.Storage => Loc.T("硬盘始终显示数值，在左侧的菜单中选择显示什么。", "The drives always show figures; choose which in the menu at the left."),
                 CompactMonitorItems.Power => Loc.T("整机功耗，单位 W；是否为估算见悬停提示。无读数的电脑不显示。", "System power in W; the tooltip says whether it is an estimate. Hidden on PCs with no reading."),
                 CompactMonitorItems.Charge => Loc.T("本机电池电量，以电池图形显示。无电池的电脑不显示。", "This PC's battery charge, shown as a battery icon. Hidden on PCs without a battery."),
+                CompactMonitorItems.Battery => Loc.T("在“设置 › 设备”中选择显示哪些设备、是否显示数字和顺序。", "Choose which devices show, with or without figures, and their order under Settings › Devices."),
                 CompactMonitorItems.Frames => Loc.T("前台程序每秒绘制的帧数；前台程序不在绘制时，显示最近一个在绘制的程序。首次开启时需要授权，未授权时不显示。",
                     "The frames the program in front draws each second; while it draws nothing, the last program that did. Needs permission the first time; hidden until then."),
+                CompactMonitorItems.DownloadTotal or CompactMonitorItems.UploadTotal => Loc.T("统计时长在“通用”中设置。", "Set the period under General."),
                 _ => Loc.T("下载和上传始终显示速率。", "Download and upload always show their rate.")
             };
             ToolTipService.SetShowOnDisabled(value, true);
@@ -543,8 +550,11 @@ public sealed partial class SettingsWindow
         return new Border { Child = row, Height = ReadingRowHeight, BorderBrush = UI.Brush(Divider), BorderThickness = new Thickness(0), Tag = item, RenderTransform = new TranslateTransform() };
     }
 
-    // The menu of what CPU, GPU or the drives show after their glyph: the share in use, the temperature or both, at least one, and
-    // whether both show one above the other (the default) or side by side; for the drives also which lettered volumes, at least one. A chosen letter not found now (a drive taken
+    // The menu of what CPU, GPU or the drives show after their glyph (CompactFigures.Offered): the share in use, the temperature or
+    // both, at least one, and whether they show one above the other (the default) or side by side. The drives choose first what their
+    // boxes trace (DriveGauge), then their rates, that share as a figure and their temperature, and which lettered volumes, at least
+    // one, all or only the one whose box traces the most (CompactReading.OnlyHighest); with their figure
+    // switch off the figures and their arrangement are dimmed, and the boxes and the letters stay to choose. A chosen letter not found now (a drive taken
     // out) is listed as not connected. The drives come from the sampler's last reading, or, when it has none, are read once as the
     // menu opens. The menu is as wide as its button.
     private Button FiguresMenu(CompactMonitorItems item, List<Action> refresh, Action<Action<DeckSettings>> edit)
@@ -564,12 +574,20 @@ public sealed partial class SettingsWindow
         ToolTipService.SetShowOnDisabled(select, true);
         AutomationProperties.SetName(select, role);
 
-        static string FigureName(string figure) => figure == CompactFigures.Usage ? Loc.T("占用", "Usage") : Loc.T("温度", "Temperature");
+        // The drives' share is named after what their boxes trace.
+        static string GaugeName(DriveGauge gauge) => gauge == DriveGauge.Activity ? Loc.T("利用率", "Active time") : Loc.T("占用", "Usage");
+        static string HighestName(DriveGauge gauge) => gauge == DriveGauge.Activity ? Loc.T("利用率最高", "Most active") : Loc.T("占用最高", "Fullest");
+        string FigureName(string figure) => figure switch
+        {
+            CompactFigures.Usage or CompactFigures.Space => Loc.T("占用", "Usage"), CompactFigures.Activity => Loc.T("利用率", "Active time"), CompactFigures.Vram => Loc.T("显存", "VRAM"),
+            CompactFigures.Speed => Loc.T("读写速度", "Read/write"),
+            _ => Loc.T("温度", "Temperature")
+        };
         refresh.Add(() =>
         {
             var reading = Reading(S, item);
             var figures = string.Join(Loc.T("、", ", "), CompactFigures.Of(reading).Select(FigureName));
-            summary.Text = drives ? string.Join(" ", CompactSources.Of(reading)) + " · " + figures : figures;
+            summary.Text = drives ? (reading.OnlyHighest ? HighestName(reading.Gauge ?? DriveGauge.Space) : string.Join(" ", CompactSources.Of(reading))) + " · " + figures : figures;
             // A ring set to show no figure shows none of these either.
             select.IsEnabled = drives || reading.ShowValue;
             select.ToolTip = select.IsEnabled ? role + Loc.T("：", ": ") + summary.Text : Loc.T("先打开“显示数值”。", "Switch Value on first.");
@@ -604,9 +622,9 @@ public sealed partial class SettingsWindow
         void Entry(string label, bool on, bool last, string? help, Action toggle, string? blocked = null)
         {
             var line = new DockPanel();
-            line.Children.Add(new TextBlock
+            line.Children.Add(new BrowserLabel
             {
-                Text = on ? "" : "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Width = 20,
+                Text = on ? "" : "", FontFamily = Fonts.Icon, FontSize = 12, Width = 20,
                 Foreground = UI.Brush(TextPrimary), VerticalAlignment = VerticalAlignment.Center
             });
             var text = TextLine(label, 12.5, TextPrimary); text.VerticalAlignment = VerticalAlignment.Center; text.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -630,32 +648,66 @@ public sealed partial class SettingsWindow
             items.Children.Clear();
             var reading = Reading(S, item);
             var figures = CompactFigures.Of(reading);
+            // The drives: what the boxes trace, then the figures, which wait for "显示数值".
+            string? valuesOff = drives && !reading.ShowValue ? Loc.T("先打开“显示数值”。", "Switch Value on first.") : null;
+            if (drives)
+            {
+                Header(Loc.T("方框", "Boxes"));
+                var gauge = reading.Gauge ?? DriveGauge.Space;
+                foreach (var (choice, help) in new[]
+                {
+                    (DriveGauge.Space, Loc.T("框线按“内存与硬盘”的设置显示已用或剩余空间的比例。", "The outline shows the percentage of used or free space selected under Memory and drives.")),
+                    (DriveGauge.Activity, Loc.T("框线表示硬盘忙于读写的时间比例，与任务管理器的“活动时间”相同。", "The outline shows the share of time the drive is busy, as Task Manager's active time."))
+                })
+                    Entry(GaugeName(choice), gauge == choice, false, help, () => edit(s => Reading(s, item).Gauge = choice));
+            }
             Header(Loc.T("数值", "Figures"));
-            foreach (var figure in new[] { CompactFigures.Usage, CompactFigures.Temperature })
+            foreach (var figure in CompactFigures.Offered(item))
             {
                 bool on = figures.Contains(figure);
-                string? help = figure == CompactFigures.Temperature
-                    ? drives ? Loc.T("硬盘温度显示在已用空间下方；USB 盘也会显示可读取的温度。", "Drive temperatures appear under their space in use, including readable USB disk temperatures.")
-                        : Loc.T("显示在占用下方；读不到温度的电脑上不显示。", "Shown under the usage; not shown on a PC whose temperature cannot be read.")
-                    : null;
+                string? help = figure switch
+                {
+                    CompactFigures.Temperature when drives => Loc.T("固态硬盘的温度，同一块硬盘上的几个盘符只显示一次；机械硬盘不显示。",
+                        "A solid-state drive's temperature, shown once for the letters on one drive; not shown for hard disks."),
+                    CompactFigures.Temperature => Loc.T("显示在占用下方；读不到温度的电脑上不显示。", "Shown under the usage; not shown on a PC whose temperature cannot be read."),
+                    CompactFigures.Vram => Loc.T("专用显存已用的比例，与其他数值排在同一行；读不到显存的显卡上不显示。", "The share of dedicated video memory in use, on the same line as the other figures; not shown for a GPU whose memory cannot be read."),
+                    CompactFigures.Speed => Loc.T("硬盘每秒读取和写入的数据量，分两行时读取在上、写入在下。同一块硬盘上的几个盘符只显示一次。",
+                        "The data the drive reads and writes each second; in two lines, reads above writes. Shown once for the letters on one drive."),
+                    CompactFigures.Space => Loc.T("每个盘符已用空间的比例，按“内存与硬盘”的设置显示已用或剩余。与方框表示的内容无关。",
+                        "Each letter's share of space, used or free as set under Memory and drives, whatever the boxes show."),
+                    CompactFigures.Activity => Loc.T("硬盘忙于读写的时间比例，与任务管理器的“活动时间”相同。同一块硬盘上的几个盘符只显示一次。与方框表示的内容无关。",
+                        "The share of time the drive is busy, as Task Manager's active time. Shown once for the letters on one drive, whatever the boxes show."),
+                    _ => null
+                };
                 Entry(FigureName(figure), on, on && figures.Count == 1, help, () =>
                 {
                     var next = CompactFigures.Of(Reading(S, item)).ToList();
                     if (!next.Remove(figure)) next.Add(figure);
                     edit(s => Reading(s, item).Figures = CompactFigures.Normalize(item, next));
-                });
+                }, valuesOff);
             }
             Header(Loc.T("排列", "Layout"));
-            string? single = figures.Count < 2 ? Loc.T("同时选择占用和温度时可用。", "Available when both usage and temperature are chosen.") : null;
+            string? single = figures.Contains(CompactFigures.Vram) ? Loc.T("选择显存时，数值始终排在同一行。", "With VRAM chosen, the figures always sit on one line.")
+                : CompactFigures.Values(figures) < 2 ? drives ? Loc.T("选择读写速度，或同时选择两项以上数值时可用。", "Available with read/write, or with two figures or more.")
+                    : Loc.T("同时选择占用和温度时可用。", "Available when both usage and temperature are chosen.") : null;
             foreach (var inLine in new[] { false, true })
             {
-                bool on = reading.FiguresInLine == inLine;
+                // The arrangement that holds is ticked: with VRAM chosen the figures sit on one line whatever was saved (the saved choice
+                // comes back when VRAM is unchosen).
+                bool on = (reading.FiguresInLine || figures.Contains(CompactFigures.Vram)) == inLine;
                 Entry(inLine ? Loc.T("同一行", "One line") : Loc.T("分两行", "Two lines"), on, false, null,
-                    () => edit(s => Reading(s, item).FiguresInLine = inLine), single);
+                    () => edit(s => Reading(s, item).FiguresInLine = inLine), valuesOff ?? single);
             }
             if (!drives) return;
             Header(Loc.T("盘符", "Letters"));
             var chosen = CompactSources.Of(reading);
+            // One letter alone, picked from those ticked below as the boxes trace.
+            Entry(Loc.T("只显示最高的一个", "Only the highest"), reading.OnlyHighest, false,
+                reading.Gauge == DriveGauge.Activity
+                    ? Loc.T("在下面选中的盘符中只显示利用率最高的一个，随读数切换。", "Shows only the most active of the letters chosen below; it changes with the readings.")
+                    : Loc.T("在下面选中的盘符中只显示已用空间比例最高的一个。", "Shows only the letter with the highest share of space in use among those chosen below."),
+                () => edit(s => Reading(s, item).OnlyHighest = !Reading(s, item).OnlyHighest),
+                chosen.Count < 2 && !reading.OnlyHighest ? Loc.T("选择两个以上盘符后可用。", "Available with two letters or more chosen.") : null);
             foreach (var (letter, label) in Letters())
             {
                 bool on = chosen.Contains(letter);

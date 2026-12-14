@@ -337,4 +337,6 @@ internal sealed class ResizeGripLayer : FrameworkElement
     }
 
     private static T Frozen<T>(T freezable) where T : Freezable { freezable.Freeze(); return freezable; }
+    internal static string AccentOf(PanelLook look) => ColorMath.Distance(look.Hex("accent"), look.Hex("surface")) < 60 ? look.Hex("textPrimary") : look.Hex("accent");
+    internal static double GlowOf(PanelLook look) => look.Current.IsDark ? 1 : .55;
 }

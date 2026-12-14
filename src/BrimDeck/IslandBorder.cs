@@ -13,6 +13,12 @@ public sealed class IslandBorder : Border
     public static readonly DependencyProperty ShoulderRadiusProperty = DependencyProperty.Register(
         nameof(ShoulderRadius), typeof(double), typeof(IslandBorder),
         new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender | FrameworkPropertyMetadataOptions.AffectsArrange));
+    public static readonly DependencyProperty FillOpacityProperty = DependencyProperty.Register(
+        nameof(FillOpacity), typeof(double), typeof(IslandBorder), new FrameworkPropertyMetadata(1d, FrameworkPropertyMetadataOptions.AffectsRender));
+    public double FillOpacity { get => (double)GetValue(FillOpacityProperty); set => SetValue(FillOpacityProperty, value); }
+    public static readonly DependencyProperty EdgeOpacityProperty = DependencyProperty.Register(
+        nameof(EdgeOpacity), typeof(double), typeof(IslandBorder), new FrameworkPropertyMetadata(1d, FrameworkPropertyMetadataOptions.AffectsRender));
+    public double EdgeOpacity { get => (double)GetValue(EdgeOpacityProperty); set => SetValue(EdgeOpacityProperty, value); }
     public static readonly DependencyProperty MaterialOpacityProperty = DependencyProperty.Register(
         nameof(MaterialOpacity), typeof(double), typeof(IslandBorder),
         new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
@@ -77,16 +83,23 @@ public sealed class IslandBorder : Border
     protected override void OnRender(DrawingContext drawingContext)
     {
         var outline = Outline();
+        // Keep a hit-testable surface even with the background slider at its upper limit.
+        bool translucent = FillOpacity < 1;
+        if (translucent) drawingContext.PushOpacity(Math.Clamp(FillOpacity, 1d / 255, 1));
         drawingContext.DrawGeometry(Background, null, outline);
-        if (MaterialOpacity <= 0) return;
+        if (MaterialOpacity <= 0) { if (translucent) drawingContext.Pop(); return; }
         // Only a fading material needs the opacity layer; fully shown, the layers draw straight onto the surface.
         bool fading = MaterialOpacity < 1;
         if (fading) drawingContext.PushOpacity(Math.Clamp(MaterialOpacity, 0, 1));
         if (Gradient is { } gradient) drawingContext.DrawGeometry(gradient, null, outline);
         Decor?.Draw(drawingContext, RenderSize, outline);
         if (Pattern is { } pattern) drawingContext.DrawGeometry(pattern, null, outline);
-        if (RimWidth > 0)
+        if (fading) drawingContext.Pop();
+        if (translucent) drawingContext.Pop();
+        if (RimWidth > 0 && EdgeOpacity > 0)
         {
+            bool fadeEdge = MaterialOpacity * EdgeOpacity < 1;
+            if (fadeEdge) drawingContext.PushOpacity(Math.Clamp(MaterialOpacity * EdgeOpacity, 0, 1));
             if (_bevel is { } bevel && BevelBrush is { } shade)
             {
                 drawingContext.DrawGeometry(RimBrush, null, bevel.Light);
@@ -98,8 +111,8 @@ public sealed class IslandBorder : Border
                 if (_rim is null) { _rim = new Pen(RimBrush, RimWidth * 2); _rim.Freeze(); }
                 drawingContext.DrawGeometry(null, _rim, outline);
             }
+            if (fadeEdge) drawingContext.Pop();
         }
-        if (fading) drawingContext.Pop();
     }
 
     // The visible surface owns input; its decorative shadow is a separate, non-interactive sibling.

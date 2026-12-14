@@ -20,20 +20,31 @@ public sealed class PanelThemeFile
     public PanelThemeEffects? Effects { get; set; }
     // The clock style and color that suit the theme; choosing the theme in settings switches the clock to them.
     public PanelThemeClock? Clock { get; set; }
+    // How the theme answers the pointer (see ThemeMotion), merged field by field like the effects.
+    public PanelThemeMotion? Motion { get; set; }
     // The twelve preset colors of the color picker in settings. Unlike everything else these are not inherited: a theme without
     // its own list offers its own app, warning, critical and clock colors (see PanelPalette.Swatches).
     public List<string>? Swatches { get; set; }
     // A theme with a day and a night look: Night is laid over the theme from Daylight's evening to its morning. Only its colors,
-    // apps, effects and clock are read; it has no base or name of its own.
+    // apps, effects, motion and clock are read; it has no base or name of its own.
     public PanelThemeFile? Night { get; set; }
+    // A dusk look, read like Night and laid over the day look for Daylight.DuskMinutes before the night begins. By the clock
+    // only, and only beside a night look.
+    public PanelThemeFile? Dusk { get; set; }
     public PanelThemeDaylight? Daylight { get; set; }
 }
 
-// When the day look of a theme with a night look begins and ends, as "HH:mm" local time. The settings can move both.
+// What chooses between the looks of a theme with a night look (PanelThemes.LookAt). The settings can move the hours and
+// choose the mode.
 public sealed class PanelThemeDaylight
 {
+    // "clock" (or empty): by Day and Night below. "system": the night look while Windows apps use dark mode.
+    public string Mode { get; set; } = "";
+    // When the day and the night begin, as "HH:mm" local time.
     public string Day { get; set; } = "";
     public string Night { get; set; } = "";
+    // How long the dusk look shows before the night, 15 to 180 minutes; 60 when not given.
+    public int? DuskMinutes { get; set; }
 }
 
 public sealed class PanelThemeClock

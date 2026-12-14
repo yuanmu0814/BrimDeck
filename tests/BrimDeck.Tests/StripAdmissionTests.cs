@@ -154,9 +154,9 @@ static class StripAdmissionTests
         check("Letters: the temperature of the drive holding the volume", CompactSources.Heat("D:", snapshot) is { Celsius: 41 } && CompactSources.Heat("E:", snapshot) is null);
         var states = States(Found, Found, Found, Found);
         check("Letters: a letter not found and a hard disk's temperature are missing once the drives are read",
-            CompactSources.Missing("F:", snapshot, states) && !CompactSources.Missing("E:", snapshot, states) && CompactSources.HeatMissing("E:", snapshot, states)
-            && !CompactSources.HeatMissing("C:", snapshot, states) && !CompactSources.Missing("F:", snapshot, States(Found, Found, Unknown))
-            && CompactSources.HeatMissing("C:", snapshot, States(Found, Found, Found, None)));
+            CompactSources.Missing("F:", snapshot, states) && !CompactSources.Missing("E:", snapshot, states) && CompactSources.HeatMissing("E:", ["E:"], snapshot, states)
+            && !CompactSources.HeatMissing("C:", ["C:"], snapshot, states) && !CompactSources.Missing("F:", snapshot, States(Found, Found, Unknown))
+            && CompactSources.HeatMissing("C:", ["C:"], snapshot, States(Found, Found, Found, None)));
 
         var readings = Readings(Storage_, heat: true);
         var drives = readings.Single(r => r.Item == Storage_);

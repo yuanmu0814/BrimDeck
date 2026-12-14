@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
@@ -14,8 +15,18 @@ internal sealed class PawnIo : IDisposable
     private const uint DeviceType = 41394, LoadBinary = DeviceType << 16 | 0x821 << 2, ExecuteFunction = DeviceType << 16 | 0x841 << 2;
     private const int NameLength = 32;
     private readonly SafeFileHandle _handle;
+    private readonly byte[] _msrRequest = MakeRequest("ioctl_read_msr");
+    private readonly byte[] _smnRequest = MakeRequest("ioctl_read_smn");
+    private readonly byte[] _scalarReply = new byte[8];
 
     private PawnIo(SafeFileHandle handle) => _handle = handle;
+
+    private static byte[] MakeRequest(string name)
+    {
+        var buffer = new byte[NameLength + 8];
+        System.Text.Encoding.ASCII.GetBytes(name, 0, Math.Min(name.Length, NameLength - 1), buffer, 0);
+        return buffer;
+    }
 
     // The module, or null when the driver is not there (not installed, or it would not start) or refuses the module (it is
     // not for this processor).
@@ -52,8 +63,19 @@ internal sealed class PawnIo : IDisposable
         return output;
     }
 
-    public ulong? ReadMsr(uint msr) => Execute("ioctl_read_msr", [msr], 1)?[0];
-    public uint? ReadSmn(uint address) => Execute("ioctl_read_smn", [address], 1) is { } value ? (uint)value[0] : null;
+    public ulong? ReadMsr(uint msr)
+    {
+        BinaryPrimitives.WriteUInt64LittleEndian(_msrRequest.AsSpan(NameLength), msr);
+        if (!DeviceIoControl(_handle, ExecuteFunction, _msrRequest, _msrRequest.Length, _scalarReply, _scalarReply.Length, out int read, IntPtr.Zero) || read < 8) return null;
+        return BinaryPrimitives.ReadUInt64LittleEndian(_scalarReply);
+    }
+
+    public uint? ReadSmn(uint address)
+    {
+        BinaryPrimitives.WriteUInt64LittleEndian(_smnRequest.AsSpan(NameLength), address);
+        if (!DeviceIoControl(_handle, ExecuteFunction, _smnRequest, _smnRequest.Length, _scalarReply, _scalarReply.Length, out int read, IntPtr.Zero) || read < 8) return null;
+        return (uint)BinaryPrimitives.ReadUInt64LittleEndian(_scalarReply);
+    }
 
     public void Dispose() => _handle.Dispose();
 

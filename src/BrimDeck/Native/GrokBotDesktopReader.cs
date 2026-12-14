@@ -13,7 +13,7 @@ internal static class GrokBotDesktopReader
 {
     public static GrokBotSignIn Read(DataLocations locations)
     {
-        var folder = GrokBotUsage.Folder(locations.Roaming);
+        var folder = locations.GrokBotDirectory ?? GrokBotUsage.Folder(locations.Roaming);
         var secrets = Path.Combine(folder, "sand-secrets.json");
         if (!File.Exists(secrets)) return new(Directory.Exists(folder), "");
         try

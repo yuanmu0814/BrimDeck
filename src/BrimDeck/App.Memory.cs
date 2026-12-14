@@ -12,7 +12,8 @@ namespace BrimDeck;
 // fall on an opening panel's first frames.
 public partial class App
 {
-    private static readonly TimeSpan TrimIdle = TimeSpan.FromSeconds(45), TrimEvery = TimeSpan.FromMinutes(5);
+    private TimeSpan TrimIdle => Settings.MemoryMode == Core.MemoryMode.Saver ? TimeSpan.FromSeconds(20) : TimeSpan.FromSeconds(45);
+    private TimeSpan TrimEvery => Settings.MemoryMode == Core.MemoryMode.Saver ? TimeSpan.FromMinutes(2) : TimeSpan.FromMinutes(5);
     private DispatcherTimer? _trim;
     private DateTime _trimmedAt = DateTime.MinValue;
 
@@ -36,14 +37,25 @@ public partial class App
             timer.Stop();
             if (Exiting || !Settings.TrimMemoryWhenIdle) return;
             // Someone is using a panel: try again after the next quiet stretch.
-            if (Decks.Any(deck => deck.IsExpanded || deck.IsResizing)) { RequestTrim(); return; }
-            _trimmedAt = DateTime.UtcNow;
-            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-            // Aggressive also returns the memory the heap no longer uses to the system.
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
+            if (_settingsWindow is { IsVisible: true } || Decks.Any(deck => deck.IsExpanded || deck.IsResizing)) { RequestTrim(); return; }
+            ReclaimMemory();
         };
         return timer;
+    }
+
+    // Release only the host's idle views and caches, never the Pacer engine or other applications.
+    internal void ReclaimMemory()
+    {
+        if (Exiting || DateTime.UtcNow - _trimmedAt < TimeSpan.FromSeconds(3)) return;
+        _trimmedAt = DateTime.UtcNow;
+        foreach (var deck in Decks.ToArray()) deck.ReleaseUnusedViews();
+        MonitorDraw.ClearStaticCaches();
+        CompactText.ClearCaches();
+        _ = Task.Run(() =>
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
+            SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
+        });
     }
 
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();

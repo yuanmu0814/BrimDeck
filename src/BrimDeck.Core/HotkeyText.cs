@@ -2,7 +2,7 @@ namespace BrimDeck.Core;
 
 // Resize and Move are each one setting for four registrations: their modifiers with each arrow key (see Arrows). Page1 to Page3
 // open the shown pages in the order of the page switch.
-public enum HotkeyKind { Hide, Expand, Resize, Move, ClickThrough, OpenSettings, Page1, Page2, Page3, Refresh }
+public enum HotkeyKind { Hide, Expand, Resize, Move, ClickThrough, OpenSettings, Page1, Page2, Page3, Refresh, NextProfile, Trim }
 
 // Unset: no combination saved. Active: registered. InUse: another program holds the combination. Invalid: the text is not
 // an allowed combination. Duplicate: a combination another hotkey has, which keeps it (see Plan and PlanArrows).
