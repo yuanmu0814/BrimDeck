@@ -5,10 +5,19 @@ namespace BrimDeck.Core;
 public static class MonitorSpeech
 {
     // The collapsed row's traffic downloaded or uploaded over its period ("已下载 202 MB（7 天）"); empty for a total not read yet.
-    public static string StripTotal(bool download, double? total, TrafficPeriod period) => total is { } bytes
-        ? (download ? Loc.T("已下载 ", "Downloaded ") : Loc.T("已上传 ", "Uploaded ")) + MonitorFormat.Total(bytes).Text
+    public static string StripTotal(bool download, double? total, TrafficPeriod period, bool estimated = false) => total is { } bytes
+        ? (download ? Loc.T("已下载 ", "Downloaded ") : Loc.T("已上传 ", "Uploaded ")) + MonitorFormat.Traffic(bytes, estimated)
             + (TrafficPeriods.Name(period) is var name ? Loc.T($"（{name}）", $" ({name})") : "")
         : "";
+
+    public static string Estimate(bool download, double? total, double estimated)
+    {
+        if (estimated <= 0 || total is not { } bytes) return "";
+        var part = MonitorFormat.Total(estimated).Text;
+        var counted = MonitorFormat.Total(bytes - estimated).Text;
+        return Environment.NewLine + (download ? Loc.T("下载", "Download") : Loc.T("上传", "Upload"))
+            + Loc.T($" · 估算 {part} + 网卡累计 {counted}", $" · Estimated {part} + adapter count {counted}");
+    }
 
     // The large GPU block, named as the block it is so it never reads the same as the small GPU figure beside the main gauge that does
     // the same thing: "GPU 占用块：占用 12% · 显存 18%，切换为以 GPU 为主". usage: 0 to 1, or null while the adapter has no reading,

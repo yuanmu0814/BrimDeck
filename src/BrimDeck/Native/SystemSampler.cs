@@ -84,7 +84,6 @@ internal sealed class SystemSampler : IDisposable
     // The frame rate of the program in front, while a collapsed row or an open page shows it (SetExtras; FrameRates).
     private readonly FrameRates _frames = new();
     private readonly NetworkProvider _network = new();
-    private readonly TrafficRecord _traffic = new();
     private readonly ProcessProvider _processes = new();
     private Reading<ProcessList> _lastProcesses = Reading<ProcessList>.Unavailable(Why.Waiting);
     // Listing processes, the costliest reading, runs about every two seconds whatever the interval, and only while the page is
@@ -444,15 +443,7 @@ internal sealed class SystemSampler : IDisposable
         // While network is not read the provider forgets its baseline and the history goes, so the first rate after it turns on is not an
         // average over the time off and old readings do not join new ones.
         if (!_readNetwork || _networkRestart) { _networkRestart = false; _network.Forget(); _history.Clear(); }
-        var network = _readNetwork ? _network.Sample(now) : Reading<NetworkSample>.Unavailable(Why.Waiting);
-        // The traffic over the period chosen, from Windows' record, joins the rates once it has been read for that period.
-        if (_readNetwork)
-        {
-            var period = _trafficPeriod;
-            _traffic.Refresh(period, now);
-            if (network.TryGet(out var withRates) && _traffic.For(period) is { } moved)
-                network = Reading<NetworkSample>.Of(withRates with { DownTotalBytes = moved.Received, UpTotalBytes = moved.Sent, TotalPeriod = period });
-        }
+        var network = _readNetwork ? _network.Sample(now, _trafficPeriod) : Reading<NetworkSample>.Unavailable(Why.Waiting);
         if (network.TryGet(out var rates))
         {
             if (_history.Count == HistoryLength) _history.Dequeue();
@@ -709,7 +700,8 @@ internal sealed class NetworkProvider : IDisposable
     // Listing every interface costs about 10 ms with the many filter and virtual interfaces Windows keeps, so the list of
     // physical adapters is taken now and then and each tick reads only those.
     private const int Relist = 30;
-    private Dictionary<ulong, (ulong Received, ulong Sent)> _previous = [];
+    private readonly TrafficRecord _traffic = new();
+    private Dictionary<ulong, TrafficCounter> _previous = [];
     private List<ulong> _adapters = [];
     private int _sinceList = Relist;
     private double? _time;
@@ -718,12 +710,13 @@ internal sealed class NetworkProvider : IDisposable
     // Starts over: the next sample only sets the baseline, and the adapters are listed again.
     public void Forget() { _previous = []; _time = null; _sinceList = Relist; }
 
-    public Reading<NetworkSample> Sample(double now)
+    public Reading<NetworkSample> Sample(double now, TrafficPeriod period)
     {
         var current = _sinceList++ >= Relist ? List() : Read();
         if (current is null) return Reading<NetworkSample>.Unavailable(Why.NoNetwork);
         // No physical adapter is not the same as no traffic.
         if (current.Count == 0) { _previous = []; _time = null; return Reading<NetworkSample>.Unavailable(Why.NoAdapter); }
+        var moved = _traffic.Sample(period, current);
         var previous = _previous; var then = _time;
         _previous = current; _time = now;
         if (then is not { } start || now - start <= 0) return Reading<NetworkSample>.Unavailable(Why.Waiting);
@@ -734,14 +727,18 @@ internal sealed class NetworkProvider : IDisposable
             down += MonitorMetrics.Rate(before.Received, received, seconds) ?? 0;
             up += MonitorMetrics.Rate(before.Sent, sent, seconds) ?? 0;
         }
-        return new NetworkSample(down, up);
+        return new NetworkSample(down, up)
+        {
+            DownTotalBytes = moved.Received, UpTotalBytes = moved.Sent, TotalPeriod = period,
+            DownEstimateBytes = moved.EstimatedReceived, UpEstimateBytes = moved.EstimatedSent
+        };
     }
 
     // Every interface, keeping the physical adapters and their counters.
-    private Dictionary<ulong, (ulong, ulong)>? List()
+    private Dictionary<ulong, TrafficCounter>? List()
     {
         if (GetIfTable2(out var table) != 0) return null;
-        var current = new Dictionary<ulong, (ulong, ulong)>();
+        var current = new Dictionary<ulong, TrafficCounter>();
         try
         {
             int count = Marshal.ReadInt32(table);
@@ -758,9 +755,9 @@ internal sealed class NetworkProvider : IDisposable
     }
 
     // The counters of the adapters found by the last listing. An adapter that went away or changed lists them again.
-    private Dictionary<ulong, (ulong, ulong)>? Read()
+    private Dictionary<ulong, TrafficCounter>? Read()
     {
-        var current = new Dictionary<ulong, (ulong, ulong)>(_adapters.Count);
+        var current = new Dictionary<ulong, TrafficCounter>(_adapters.Count);
         foreach (var luid in _adapters)
         {
             // GetIfEntry2 finds the row by its LUID when the index is zero.
@@ -777,9 +774,9 @@ internal sealed class NetworkProvider : IDisposable
         byte flags = Marshal.ReadByte(row, 1152);
         return (flags & 1) != 0 && (flags & 2) == 0 && Marshal.ReadInt32(row, 1128) != 24;
     }
-    private static (ulong, ulong) Counters(IntPtr row) => ((ulong)Marshal.ReadInt64(row, 1208), (ulong)Marshal.ReadInt64(row, 1280));
+    private static TrafficCounter Counters(IntPtr row) => new((ulong)Marshal.ReadInt64(row, 1208), (ulong)Marshal.ReadInt64(row, 1280));
 
-    public void Dispose() => Marshal.FreeHGlobal(_row);
+    public void Dispose() { _traffic.Save(); Marshal.FreeHGlobal(_row); }
 
     // MIB_IF_ROW2 on 64-bit Windows: InterfaceLuid at 0, Type at 1128, the status flags at 1152, InOctets at 1208 and
     // OutOctets at 1280. The table's rows start 8 bytes in, after NumEntries and its padding.

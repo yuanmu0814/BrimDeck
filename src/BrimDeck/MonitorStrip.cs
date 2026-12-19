@@ -147,7 +147,7 @@ internal sealed class MonitorStrip : RasterTextElement
             Math.Round(9 * _scale) + Math.Round(3 * _scale) + FigureWidth("999W"), BatteryWidth + Math.Round(3 * _scale) + FigureWidth(WidestPercent),
             FramesSlot + Math.Round(3 * _scale) + FigureWidth(WidestFrames) + Math.Round(2 * _scale) + SmallWidth(FramesUnit),
             // The traffic over a period at its widest figure ("999M", "999G", "99.9M", "99.9G", "999B"): a month runs to hundreds of gigabytes.
-            Math.Round(9 * _scale) + Math.Round(3 * _scale) + Math.Ceiling(new[] { "999M", "999G", "99.9M", "99.9G", "999B" }.Max(text)));
+            Math.Round(9 * _scale) + Math.Round(3 * _scale) + Math.Ceiling(new[] { "≈999M", "≈999G", "≈99.9M", "≈99.9G", "≈9.99T", "≈999B" }.Max(text)));
         _width = widths;
     }
 
@@ -385,12 +385,9 @@ internal sealed class MonitorStrip : RasterTextElement
         return q.Number + q.Unit;
     }
     // The bytes moved with a one-letter unit; a dash until the first total is read.
-    private static string TotalFigure(double? bytes)
-    {
-        if (bytes is not { } value) return "\u2014";
-        var q = MonitorFormat.CompactTotal(value);
-        return q.Number + q.Unit;
-    }
+    private static string TotalFigure(CompactMonitorItems item, MonitorSnapshot? snapshot) =>
+        CompactTraffic.Of(item, snapshot) is { } value
+            ? MonitorFormat.Traffic(value, CompactTraffic.Estimated(item, snapshot), compact: true) : "—";
     // Whole degrees with their unit, "62°C": the degree sign alone is an angle's. Made once for every degree a reading can have.
     private static readonly string[] Degrees = [.. Enumerable.Range(0, (int)Temperatures.Highest + 1).Select(degrees => Temperatures.Format(degrees) + "°C")];
     private static string TemperatureFigure(double? celsius) => celsius is { } c ? Degrees[(int)Math.Clamp(Math.Round(c, MidpointRounding.AwayFromZero), 0, Temperatures.Highest)] : "—";
@@ -493,7 +490,7 @@ internal sealed class MonitorStrip : RasterTextElement
                 return $"{color}|{(int)level}|{RateFigure(s?.Network.OrDefault?.UpBytesPerSecond)}";
             case CompactMonitorItems.DownloadTotal:
             case CompactMonitorItems.UploadTotal:
-                return $"{color}|{TotalFigure(CompactTraffic.Of(item, s))}";
+                return $"{color}|{TotalFigure(item, s)}";
             case CompactMonitorItems.Power:
                 return s?.Power.OrDefault is { } p ? PowerFormat.Compact(p.Watts) : "—";
             case CompactMonitorItems.Charge:
@@ -684,8 +681,8 @@ internal sealed class MonitorStrip : RasterTextElement
             case CompactMonitorItems.Download: Rate(drawing, left, center, MonitorGlyph.Down, RateFigure(s?.Network.OrDefault?.DownBytesPerSecond), color, level, ppd); break;
             case CompactMonitorItems.Upload: Rate(drawing, left, center, MonitorGlyph.Up, RateFigure(s?.Network.OrDefault?.UpBytesPerSecond), color, level, ppd); break;
             // The traffic has no level: it keeps the text color.
-            case CompactMonitorItems.DownloadTotal: Rate(drawing, left, center, MonitorGlyph.DownTotal, TotalFigure(CompactTraffic.Of(item, s)), color, MemoryLevel.Normal, ppd); break;
-            case CompactMonitorItems.UploadTotal: Rate(drawing, left, center, MonitorGlyph.UpTotal, TotalFigure(CompactTraffic.Of(item, s)), color, MemoryLevel.Normal, ppd); break;
+            case CompactMonitorItems.DownloadTotal: Rate(drawing, left, center, MonitorGlyph.DownTotal, TotalFigure(item, s), color, MemoryLevel.Normal, ppd); break;
+            case CompactMonitorItems.UploadTotal: Rate(drawing, left, center, MonitorGlyph.UpTotal, TotalFigure(item, s), color, MemoryLevel.Normal, ppd); break;
             case CompactMonitorItems.Storage: Drives(drawing, left, center, s, ppd); break;
             case CompactMonitorItems.Power: Power(drawing, left, center, s?.Power.OrDefault, ppd); break;
             case CompactMonitorItems.Charge: Charge(drawing, left, center, s?.Battery.OrDefault, level, ppd); break;
@@ -1062,7 +1059,7 @@ internal sealed class MonitorStrip : RasterTextElement
                 case CompactMonitorItems.Download when s?.Network.OrDefault is { } down: parts.Add(Loc.T("下载 ", "Download ") + MonitorFormat.Rate(down.DownBytesPerSecond).Text); break;
                 case CompactMonitorItems.Upload when s?.Network.OrDefault is { } up: parts.Add(Loc.T("上传 ", "Upload ") + MonitorFormat.Rate(up.UpBytesPerSecond).Text); break;
                 case CompactMonitorItems.DownloadTotal or CompactMonitorItems.UploadTotal when s?.Network.OrDefault is { } traffic
-                    && MonitorSpeech.StripTotal(item == CompactMonitorItems.DownloadTotal, CompactTraffic.Of(item, s), traffic.TotalPeriod) is { Length: > 0 } said:
+                    && MonitorSpeech.StripTotal(item == CompactMonitorItems.DownloadTotal, CompactTraffic.Of(item, s), traffic.TotalPeriod, CompactTraffic.Estimated(item, s)) is { Length: > 0 } said:
                     parts.Add(said); break;
                 case CompactMonitorItems.Power when s?.Power.OrDefault is { } power:
                     parts.Add(Loc.T("整机功耗 ", "System power ") + PowerText.Watts(power.Watts) + Loc.T("，", ", ") + (power.Estimated ? Loc.T("估算", "estimated") : Loc.T("实测", "measured"))); break;

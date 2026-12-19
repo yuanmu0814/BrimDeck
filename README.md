@@ -97,7 +97,7 @@ Works with players that use Windows media controls, with extra support for some 
 <img src="docs/en-US/images/monitor.png" width="100%" alt="System monitor page: CPU usage and each core, GPU, memory, network speed and the busiest apps">
 
 - Shows CPU, GPU and memory usage and network speed in real time, along with the usage of each core. With more than one graphics card, the discrete one shows by default; click the large GPU reading to show the next card, or choose one under Settings › System monitor › GPU.
-- Sort processes by CPU, memory or GPU. View VRAM, a core matrix, Windows traffic totals and used or remaining space.
+- Sort processes by CPU, memory or GPU. View VRAM, a core matrix, physical network adapter totals (≈ includes estimates) and used or remaining space.
 - Under System monitor › Display and readings, use automatic layout or drag and resize items in a custom grid. Read and write rates and active time are grouped by physical disk across partitions.
 - Optional enhanced CPU readings require a separate installation of PawnIO and the sensor service under Enhanced sensors. USB temperature support uses its own service.
 - Shows capacity and used space for each drive letter, including internal drives, USB disks, USB sticks and memory cards; network and optical drives are excluded. Mounts and removals appear on the next drive refresh, and USB drives can also be selected for the capsule.

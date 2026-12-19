@@ -76,10 +76,17 @@ public static class CompactFigures
     };
 }
 
-// The traffic over the period chosen (TrafficPeriods) the collapsed row's DownloadTotal and UploadTotal show, from Windows' record.
+// The traffic over the period chosen (TrafficPeriods) the collapsed row's DownloadTotal and UploadTotal show.
 public static class CompactTraffic
 {
-    // The traffic in this snapshot; null while the network has no reading, or Windows' record has not been read for the period yet.
+    public static bool Estimated(CompactMonitorItems item, MonitorSnapshot? snapshot) => item switch
+    {
+        CompactMonitorItems.DownloadTotal => snapshot?.Network.OrDefault?.DownEstimateBytes > 0,
+        CompactMonitorItems.UploadTotal => snapshot?.Network.OrDefault?.UpEstimateBytes > 0,
+        _ => false
+    };
+
+    // The traffic in this snapshot; null while the network has no reading, or the total is unavailable.
     public static double? Of(CompactMonitorItems item, MonitorSnapshot? snapshot) => item switch
     {
         CompactMonitorItems.DownloadTotal => snapshot?.Network.OrDefault?.DownTotalBytes,

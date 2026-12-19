@@ -56,6 +56,12 @@ public static class MonitorFormat
         return new(((int)Math.Round(value)).ToString(CultureInfo.InvariantCulture), "B");
     }
 
+    public static string Traffic(double bytes, bool estimated, bool compact = false)
+    {
+        var q = Total(bytes);
+        return (estimated ? "≈" : "") + (compact ? q.Number + q.Unit[..1] : q.Text);
+    }
+
     // The same with a one-letter unit, for the collapsed row: "21.0M", "202M", "512B".
     public static Quantity CompactTotal(double bytes) => Total(bytes) is var total ? new(total.Number, total.Unit[..1]) : default;
 

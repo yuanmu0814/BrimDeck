@@ -799,11 +799,18 @@ internal sealed class NetworkBlock : RasterTextElement
     {
         _rates = reading.OrDefault; _reason = reading.HasValue ? "" : reading.Reason; _down = down; _up = up;
         // The traffic over the period chosen after each rate: "下载 1.2 MB/s，当天 2.31 GB".
-        string Total(double? bytes) => bytes is { } moved ? Loc.T("，", ", ") + TrafficPeriods.Name(_rates!.TotalPeriod) + " " + MonitorFormat.Total(moved).Text : "";
-        string? downText = _rates is { } d && _download ? Loc.T("下载 ", "Download ") + MonitorFormat.Rate(d.DownBytesPerSecond).Text + Total(d.DownTotalBytes) : null;
-        string? upText = _rates is { } u && _upload ? Loc.T("上传 ", "Upload ") + MonitorFormat.Rate(u.UpBytesPerSecond).Text + Total(u.UpTotalBytes) : null;
-        ToolTip = _rates is not null ? string.Join(" · ", (_uploadFirst ? new[] { upText, downText } : [downText, upText]).OfType<string>())
+        string Total(double? bytes, double estimate) => bytes is { } moved
+            ? Loc.T("，", ", ") + TrafficPeriods.Name(_rates!.TotalPeriod) + " " + MonitorFormat.Traffic(moved, estimate > 0) : "";
+        string? downText = _rates is { } d && _download ? Loc.T("下载 ", "Download ") + MonitorFormat.Rate(d.DownBytesPerSecond).Text + Total(d.DownTotalBytes, d.DownEstimateBytes) : null;
+        string? upText = _rates is { } u && _upload ? Loc.T("上传 ", "Upload ") + MonitorFormat.Rate(u.UpBytesPerSecond).Text + Total(u.UpTotalBytes, u.UpEstimateBytes) : null;
+        string tip = _rates is not null ? string.Join(" · ", (_uploadFirst ? new[] { upText, downText } : [downText, upText]).OfType<string>())
             : Loc.T("暂无读数：", "No reading: ") + _reason;
+        if (_rates is { } n)
+        {
+            if (_download) tip += MonitorSpeech.Estimate(true, n.DownTotalBytes, n.DownEstimateBytes);
+            if (_upload) tip += MonitorSpeech.Estimate(false, n.UpTotalBytes, n.UpEstimateBytes);
+        }
+        ToolTip = tip;
         InvalidateVisual();
     }
 
@@ -857,7 +864,8 @@ internal sealed class NetworkBlock : RasterTextElement
         double start = Math.Max(x + 10, left + width * .45), reserved = 0;
         if (total is { } moved)
         {
-            var figure = MonitorFormat.Total(moved).Text;
+            bool estimated = (glyph == MonitorGlyph.Down ? _rates?.DownEstimateBytes : _rates?.UpEstimateBytes) > 0;
+            var figure = MonitorFormat.Traffic(moved, estimated);
             string prefix = TrafficPeriods.Name(_rates?.TotalPeriod ?? TrafficPeriod.Today) + " ";
             for (int pass = 0; pass < 2; pass++)
             {

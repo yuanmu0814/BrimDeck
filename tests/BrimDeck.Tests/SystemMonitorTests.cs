@@ -8,6 +8,7 @@ static class SystemMonitorTests
     {
         Readings(check);
         Metrics(check);
+        Traffic(check);
         Folding(check);
         Ranking(check);
         Formatting(check);
@@ -49,6 +50,56 @@ static class SystemMonitorTests
         check("Monitor unavailable reading keeps its reason and no value", !missing.TryGet(out _) && missing.Reason == "no sensor" && missing.OrDefault == 0);
         check("Monitor default reading is unavailable, not zero", !default(Reading<double>).HasValue && default(Reading<double>).Reason.Length > 0);
         check("Monitor reading maps its value or keeps the reason", known.Map(x => x * 2).OrDefault == 5 && missing.Map(x => x * 2).Reason == "no sensor");
+    }
+
+    private static void Traffic(Action<string, bool> check)
+    {
+        const long midnight = 1_800_000_000_000, day = 86_400_000, boot = midnight - day, t = midnight + 30_000;
+        var ledger = new TrafficLedger();
+        Dictionary<ulong, TrafficCounter> Ports(ulong rx, ulong tx) => new() { [1] = new(rx, tx) };
+        ledger.Observe(t, boot, midnight, Ports(3_000_000_000_000, 100));
+        check("Traffic never treats multi-day uptime as today", ledger.Since == t && ledger.SinceTime(midnight) == default);
+        ledger.Observe(t + 60_000, boot, midnight, Ports(3_007_500_000_000, 590));
+        var delta = ledger.SinceTime(midnight);
+        check("Traffic retains more than 4 GiB between samples", delta == new TrafficTotals(7_500_000_000, 490, 0, 0));
+        check("Traffic prefix is disjoint from live bytes", delta.WithHistory(20, 10) == new TrafficTotals(7_500_000_020, 500, 20, 10));
+        ledger.Observe(t + 61_000, boot, midnight, []);
+        ledger.Observe(t + 62_000, boot, midnight, new() { [1] = new(3, 620), [2] = new(9000, 45) });
+        ledger.Observe(t + 63_000, boot, midnight, new() { [1] = new(13, 1), [2] = new(9200, 60) });
+        check("Traffic handles reset, missing table and new adapter independently", ledger.SinceTime(midnight) == new TrafficTotals(7_500_000_210, 535, 0, 0));
+        ledger.Observe(t + 64_000, boot, midnight, Ports(23, 2));
+        check("Traffic retains a removed adapter's previous contribution", ledger.SinceTime(midnight).Received == 7_500_000_220);
+        var seed = new TrafficLedger
+        {
+            Since = midnight, At = t, Boot = boot, Adapters = Ports(5000, 90),
+            Intervals = [new(midnight, t, 1_200_000_000_000, 85, EstimateReceived: true)]
+        };
+        var saved = System.Text.Json.JsonSerializer.Serialize(seed);
+        var restored = System.Text.Json.JsonSerializer.Deserialize<TrafficLedger>(saved)!;
+        check("Traffic restore checks time and order", restored.Valid(t) && !restored.Valid(t - 1));
+        restored.Observe(t + 120_000, boot, midnight, Ports(7_000_005_000, 120));
+        restored.Observe(t + 121_000, boot, midnight, Ports(7_000_005_000, 120));
+        var total = restored.SinceTime(midnight);
+        check("Traffic resumes without adding the seed twice", total == new TrafficTotals(1_207_000_000_000, 115, 1_200_000_000_000, 0));
+        check("Traffic shows estimates in the row and capsule", MonitorFormat.Traffic(total.Received, true) == "≈1.21 TB"
+            && MonitorFormat.Traffic(total.Received, true, compact: true) == "≈1.21T" && MonitorFormat.Traffic(total.Sent, false) == "115 B"
+            && MonitorSpeech.Estimate(true, total.Received, total.EstimatedReceived).Contains("7.00 GB"));
+        restored.Observe(t + 240_000, t + 200_000, midnight, Ports(900, 40));
+        check("Traffic on a new boot adds only new counters", restored.SinceTime(midnight) == new TrafficTotals(total.Received + 900, 155, total.EstimatedReceived, 0));
+        long next = midnight + day;
+        restored.Observe(next - 500, t + 200_000, midnight, Ports(1000, 80));
+        restored.Observe(next + 500, t + 200_000, next, Ports(1100, 90));
+        check("Traffic midnight replaces yesterday including its estimate", restored.SinceTime(next) == new TrafficTotals(50, 5, 0, 0));
+        check("Traffic longer window retains yesterday without duplicate bytes", restored.SinceTime(midnight) == new TrafficTotals(total.Received + 1100, 205, total.EstimatedReceived, 0));
+        var gap = new TrafficLedger();
+        gap.Observe(next - 60_000, boot, midnight, Ports(500, 150));
+        gap.Observe(next + 120_000, boot, next, Ports(1100, 450));
+        check("Traffic splits a suspended session across midnight as an estimate", gap.SinceTime(next) == new TrafficTotals(400, 200, 400, 200));
+        gap.Observe(next + 31 * day, boot, next + 31 * day, Ports(1300, 470));
+        check("Traffic limits history to one rolling month", gap.Intervals.Count == 1);
+        var firstBoot = new TrafficLedger();
+        firstBoot.Observe(t + 1000, t, midnight, Ports(550, 80));
+        check("Traffic can use known counters if booted today", firstBoot.Since == t && firstBoot.SinceTime(midnight) == new TrafficTotals(550, 80, 0, 0));
     }
 
     private static void Metrics(Action<string, bool> check)
